@@ -57,7 +57,7 @@ describe("speed tier", () => {
 		await setTier(h, "fast", "on");
 		const result = (await h.emitProviderRequest({ model: "gpt-6.2-sol", input: [] })) as Record<string, unknown>;
 		expect(result.service_tier).toBe("priority");
-		expect(footerLine1(h)).toContain("▪ fast");
+		expect(footerLine1(h)).toEndWith("▪ fast");
 	});
 
 	test("/ultrafast on replaces fast; /fast off leaves ultrafast active", async () => {
@@ -67,7 +67,7 @@ describe("speed tier", () => {
 		await setTier(h, "ultrafast", "on");
 		const result = (await h.emitProviderRequest({ model: "gpt-6.2-sol" })) as Record<string, unknown>;
 		expect(result.service_tier).toBe("ultrafast");
-		expect(footerLine1(h)).toContain("▪ ultrafast");
+		expect(footerLine1(h)).toEndWith("▪ ultrafast");
 		await setTier(h, "fast", "off");
 		expect(footerLine1(h)).toContain("▪ ultrafast");
 	});
@@ -174,10 +174,32 @@ describe("speed tier", () => {
 		expect(await h.emitProviderRequest({ model: "gpt-5.6-sol" })).toEqual({ model: "gpt-5.6-sol" });
 	});
 
-	test("account lists only Fast: reject Ultrafast without replacing Fast; fail closed on lookup errors", async () => {
+	test("public Responses with ChatGPT sign-in uses model support and skips the Codex account catalog", async () => {
 		const h = openaiHarness();
 		h.ctx.modelRegistry.isUsingOAuth = () => true;
+		const lookup = spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected catalog lookup"));
+		const id = h.ctx.model!.id;
+		await h.emit("session_start");
+		for (const [tier, wire] of [
+			["fast", "priority"],
+			["ultrafast", "ultrafast"],
+		] as const) {
+			await setTier(h, tier, "on");
+			expect(await h.emitProviderRequest({ model: id })).toEqual({ model: id, service_tier: wire });
+		}
+		expect(lookup).not.toHaveBeenCalled();
+	});
+
+	function codexHarness() {
+		const h = openaiHarness();
+		h.ctx.model = { ...h.ctx.model!, provider: "openai-codex", baseUrl: "https://chatgpt.com/backend-api" };
+		h.ctx.modelRegistry.isUsingOAuth = () => true;
 		h.ctx.modelRegistry.getApiKeyAndHeaders = async () => ({ ok: true, apiKey: "test-only" });
+		return h;
+	}
+
+	test("account lists only Fast: reject Ultrafast without replacing Fast; fail closed on lookup errors", async () => {
+		const h = codexHarness();
 		const id = h.ctx.model!.id;
 		const catalog = { models: [{ slug: id, service_tiers: [{ id: "priority" }] }] };
 		const lookup = spyOn(globalThis, "fetch")
@@ -186,75 +208,90 @@ describe("speed tier", () => {
 		await h.emit("session_start");
 		await setTier(h, "fast", "on");
 		await setTier(h, "ultrafast", "on");
-		expect(h.ui.notify).toHaveBeenLastCalledWith(`ultrafast: not supported for openai/${id}`, "warning");
-		expect(footerLine1(h)).toEndWith("fast");
+		expect(h.ui.notify).toHaveBeenLastCalledWith(`ultrafast: not supported for openai-codex/${id}`, "warning");
+		expect(footerLine1(h)).toEndWith("▪ fast");
 		expect(await h.emitProviderRequest({ model: id })).toEqual({ model: id, service_tier: "priority" });
 		expect(lookup).toHaveBeenCalledTimes(2);
 
 		lookup.mockRejectedValue(new Error("offline"));
 		await setTier(h, "ultrafast", "on");
-		expect(h.ui.notify).toHaveBeenLastCalledWith(`Cannot verify ultrafast for openai/${id}; not enabled.`, "warning");
-		expect(footerLine1(h)).toEndWith("fast");
+		expect(h.ui.notify).toHaveBeenLastCalledWith(
+			`Cannot verify ultrafast for openai-codex/${id}; not enabled.`,
+			"warning",
+		);
+		expect(footerLine1(h)).toEndWith("▪ fast");
 		await h.emit("session_start");
 		expect(footerLine1(h)).not.toContain("fast");
 		expect(await h.emitProviderRequest({ model: id })).toEqual({ model: id });
 
 		lookup.mockResolvedValueOnce(Response.json({ models: [{ slug: id, service_tiers: [] }] }));
 		await h.emit("session_start");
-		expect(h.ui.notify).toHaveBeenLastCalledWith(`fast: not supported for openai/${id}`, "warning");
+		expect(h.ui.notify).toHaveBeenLastCalledWith(`fast: not supported for openai-codex/${id}`, "warning");
 		expect(await h.emitProviderRequest({ model: id })).toEqual({ model: id });
 	});
 
-	test.each(["fast", "ultrafast"] as const)("%s stays on after an unconfirmed response", async (tier) => {
-		const h = openaiHarness();
-		await h.emit("session_start");
+	test("a saved Codex tier retries after a temporary failure without retrying each provider call", async () => {
+		const h = codexHarness();
 		const id = h.ctx.model!.id;
-		const reply = (served?: string, model = id) =>
-			h.emit("provider_stream_event", {
-				provider: "openai",
-				model,
-				data: { type: "response.completed", response: { service_tier: served } },
-			});
-		const end = (stopReason: string) =>
-			h.emit("message_end", { message: { role: "assistant", provider: "openai", model: id, stopReason } });
+		const catalog = () => Response.json({ models: [{ slug: id, service_tiers: [{ id: "ultrafast" }] }] });
+		const lookup = spyOn(globalThis, "fetch").mockResolvedValueOnce(catalog());
+		await setTier(h, "ultrafast", "on");
+		expect(lookup).toHaveBeenLastCalledWith(
+			expect.stringContaining("https://chatgpt.com/backend-api/codex/models?"),
+			expect.anything(),
+		);
+
+		lookup.mockRejectedValue(new Error("offline"));
+		await h.emit("session_start");
+		await setTier(h, "fast", "off");
+		await h.emit("agent_start");
+		expect(await h.emitProviderRequest({ model: id })).toEqual({ model: id });
+		expect(await h.emitProviderRequest({ model: id })).toEqual({ model: id });
+		expect(lookup).toHaveBeenCalledTimes(3);
+		await h.emit("agent_end");
+
+		lookup.mockResolvedValueOnce(catalog());
+		await h.emit("model_select");
+		expect(footerLine1(h)).toEndWith("▪ ultrafast");
+		expect(await h.emitProviderRequest({ model: id })).toEqual({ model: id, service_tier: "ultrafast" });
+
+		await h.emit("session_start");
+		lookup.mockResolvedValueOnce(catalog());
+		await h.emit("agent_start");
+		expect(await h.emitProviderRequest({ model: id })).toEqual({ model: id, service_tier: "ultrafast" });
+		await h.emit("agent_end");
+
+		await h.emit("session_start");
+		await setTier(h, "ultrafast", "off");
+		await h.emit("model_select");
+		expect(await h.emitProviderRequest({ model: id })).toEqual({ model: id });
+		expect(footerLine1(h)).not.toContain("ultrafast");
+	});
+
+	test.each([
+		["fast", "priority"],
+		["ultrafast", "ultrafast"],
+	] as const)("%s stays selected without response-tier notifications", async (tier, wire) => {
+		const h = openaiHarness();
+		const id = h.ctx.model!.id;
+		await h.emit("session_start");
 		await setTier(h, tier, "on");
-		expect(footerLine1(h)).toEndWith(`▪ ${tier}`);
-		await h.emitProviderRequest({ model: id });
-		await reply(tier === "fast" ? "priority" : tier);
-		expect(h.ui.notify).not.toHaveBeenCalledWith(expect.anything(), "warning");
-		await end("stop");
-		expect(footerLine1(h)).toEndWith(`▪ ${tier}`);
-
-		await h.emitProviderRequest({ model: id, service_tier: "flex" });
-		await reply("flex");
-		await end("stop");
-		await h.emitProviderRequest({ model: id });
-		await end("aborted");
-		expect(footerLine1(h)).toEndWith(`▪ ${tier}`);
-
 		h.ui.notify.mockClear();
-		await h.emitProviderRequest({ model: id });
-		await reply("default", "another-model");
-		expect(footerLine1(h)).toEndWith(`▪ ${tier}`);
-		await reply("default");
-		await end("stop");
-		expect(h.ui.notify).toHaveBeenCalledTimes(1);
-		expect(h.ui.notify).toHaveBeenCalledWith(h.ui.theme.fg("warning", `${tier} miss: served default (${id})`), "info");
-		expect(footerLine1(h)).toEndWith(`▪ ${tier}`);
-		const expected = { model: id, service_tier: tier === "fast" ? "priority" : tier };
-		const fresh = openaiHarness();
-		await fresh.emit("session_start");
-		expect(await fresh.emitProviderRequest({ model: id })).toEqual(expected);
-
-		for (const rawCompletion of [true, false]) {
-			h.ui.notify.mockClear();
-			expect(await h.emitProviderRequest({ model: id })).toEqual(expected);
-			if (rawCompletion) await reply();
-			await end("stop");
+		const payload = { model: id };
+		const expected = { ...payload, service_tier: wire };
+		for (const reported of [wire, "default", undefined]) {
+			expect(await h.emitProviderRequest(payload)).toEqual(expected);
+			await h.emit("provider_stream_event", {
+				provider: "openai",
+				model: id,
+				data: { type: "response.completed", response: { service_tier: reported } },
+			});
+			await h.emit("message_end", {
+				message: { role: "assistant", provider: "openai", model: id, stopReason: "stop" },
+			});
 			expect(footerLine1(h)).toEndWith(`▪ ${tier}`);
-			expect(h.ui.notify).toHaveBeenCalledTimes(1);
-			expect(h.ui.notify).toHaveBeenLastCalledWith(h.ui.theme.fg("warning", `${tier}: tier not confirmed`), "info");
 		}
+		expect(h.ui.notify).not.toHaveBeenCalled();
 	});
 
 	test("bare /fast reports state without changing it", async () => {

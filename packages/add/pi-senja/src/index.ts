@@ -38,8 +38,9 @@ interface RenderHandle {
 }
 
 type SpeedTier = "fast" | "ultrafast";
+type TierIssue = "unsupported" | "unverified";
 
-// API-key model lists do not advertise speed tiers. OAuth uses the account catalog instead.
+// The public model list has no speed-tier metadata for either sign-in method.
 const SPEED_TIER_SUPPORT: Record<SpeedTier, ReadonlySet<string>> = {
 	fast: new Set([
 		"gpt-5.5",
@@ -59,37 +60,48 @@ const SPEED_TIER_SUPPORT: Record<SpeedTier, ReadonlySet<string>> = {
 
 const wireTier = (tier: SpeedTier) => (tier === "fast" ? "priority" : "ultrafast");
 
-async function canRequestTier(ctx: ExtensionContext, model: NonNullable<ExtensionContext["model"]>, tier: SpeedTier) {
+async function getTierIssue(
+	ctx: ExtensionContext,
+	model: NonNullable<ExtensionContext["model"]>,
+	tier: SpeedTier,
+): Promise<TierIssue | undefined> {
 	const codex = model.provider === "openai-codex";
 	const base = codex ? "https://chatgpt.com/backend-api" : "https://api.openai.com/v1";
-	const failure = `Cannot verify ${tier} for ${model.provider}/${model.id}; not enabled.`;
-	const unsupported = `${tier}: not supported for ${model.provider}/${model.id}`;
-	if (model.baseUrl?.replace(/\/$/, "") !== base) return failure;
-	if (!ctx.modelRegistry.isUsingOAuth(model)) return SPEED_TIER_SUPPORT[tier].has(model.id) ? undefined : unsupported;
+	if (model.baseUrl?.replace(/\/$/, "") !== base) return "unsupported";
+	if (!codex || !ctx.modelRegistry.isUsingOAuth(model)) {
+		return SPEED_TIER_SUPPORT[tier].has(model.id) ? undefined : "unsupported";
+	}
 	try {
 		const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
-		if (!auth.ok || !auth.apiKey || (auth.baseUrl && auth.baseUrl.replace(/\/$/, "") !== base)) return failure;
+		if (!auth.ok || !auth.apiKey) return "unverified";
+		if (auth.baseUrl && auth.baseUrl.replace(/\/$/, "") !== base) return "unsupported";
 		const headers = new Headers({ Authorization: `Bearer ${auth.apiKey}` });
 		const account = auth.headers?.["chatgpt-account-id"];
 		if (account) headers.set("ChatGPT-Account-ID", account);
-		const response = await fetch(codex ? `${base}/codex/models?client_version=0.166.0` : `${base}/models`, {
+		const response = await fetch(`${base}/codex/models?client_version=0.166.0`, {
 			headers,
 			redirect: "error",
 			signal: AbortSignal.timeout(5000),
 		});
-		if (!response.ok) return failure;
+		if (!response.ok) return "unverified";
 		const catalog = (await response.json()) as { models?: unknown } | null;
-		if (!Array.isArray(catalog?.models)) return failure;
+		if (!Array.isArray(catalog?.models)) return "unverified";
 		const entry = catalog.models.find((m: { slug?: string } | null) => m?.slug === model.id);
-		if (!entry) return unsupported;
+		if (!entry) return "unsupported";
 		const tiers = Array.isArray(entry.service_tiers)
 			? entry.service_tiers.map((t: { id?: string } | null) => t?.id)
 			: entry.additional_speed_tiers;
-		if (!Array.isArray(tiers)) return failure;
-		return tiers.includes(wireTier(tier)) || tiers.includes(tier) ? undefined : unsupported;
+		if (!Array.isArray(tiers)) return "unverified";
+		return tiers.includes(wireTier(tier)) || tiers.includes(tier) ? undefined : "unsupported";
 	} catch {
-		return failure;
+		return "unverified";
 	}
+}
+
+function tierIssueMessage(issue: TierIssue, key: string, tier: SpeedTier): string {
+	return issue === "unsupported"
+		? `${tier}: not supported for ${key}`
+		: `Cannot verify ${tier} for ${key}; not enabled.`;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -356,7 +368,7 @@ export default function (pi: ExtensionAPI) {
 	let lastDoneIn: number | undefined;
 	let modeWorkingMessage: string | undefined;
 	const speedTiers = new Map<string, SpeedTier | null>();
-	const pendingReports = new Map<string, SpeedTier>();
+	const unverifiedTiers = new Set<string>();
 
 	const unsubscribeMode = pi.events.on("pi-mode:working-message", (message) => {
 		if (message === undefined || typeof message === "string") modeWorkingMessage = message || undefined;
@@ -375,27 +387,43 @@ export default function (pi: ExtensionAPI) {
 		return join(speedDir, createHash("sha256").update(key).digest("hex"));
 	}
 
-	async function restoreSpeedTier(ctx: ExtensionContext) {
+	function readSpeedTier(key: string): SpeedTier | null {
+		try {
+			const saved = readFileSync(speedFile(key), "utf8").trim();
+			return saved === "fast" || saved === "ultrafast" ? saved : null;
+		} catch {
+			return null;
+		}
+	}
+
+	async function restoreSpeedTier(ctx: ExtensionContext, retry = false) {
 		const model = ctx.model;
 		const key = speedKey(model);
 		if (!key || !model || speedTiers.has(key)) return;
-		let saved: string;
-		try {
-			saved = readFileSync(speedFile(key), "utf8").trim();
-		} catch {
+		const wasUnverified = unverifiedTiers.has(key);
+		if (wasUnverified && !retry) return;
+		const saved = readSpeedTier(key);
+		if (!saved) {
+			unverifiedTiers.delete(key);
 			speedTiers.set(key, null);
 			return;
 		}
-		if (saved !== "fast" && saved !== "ultrafast") return;
-		const warning = await canRequestTier(ctx, model, saved);
+		const issue = await getTierIssue(ctx, model, saved);
 		if (speedTiers.has(key)) return;
-		speedTiers.set(key, warning ? null : saved);
-		if (warning && ctx.hasUI) ctx.ui.notify(warning, "warning");
+		if (issue === "unverified") {
+			unverifiedTiers.add(key);
+		} else {
+			unverifiedTiers.delete(key);
+			speedTiers.set(key, issue ? null : saved);
+		}
+		if (issue && (issue !== "unverified" || !wasUnverified) && ctx.hasUI) {
+			ctx.ui.notify(tierIssueMessage(issue, key, saved), "warning");
+		}
 	}
 
 	function setSpeedTier(key: string, tier: SpeedTier | null): void {
 		speedTiers.set(key, tier);
-		pendingReports.delete(key);
+		unverifiedTiers.delete(key);
 		if (tier) {
 			mkdirSync(speedDir, { recursive: true });
 			writeFileSync(speedFile(key), `${tier}\n`);
@@ -414,7 +442,7 @@ export default function (pi: ExtensionAPI) {
 	// Re-render when state that the footer displays changes.
 	pi.on("thinking_level_select", requestFooterRender);
 	pi.on("model_select", async (_event, ctx) => {
-		await restoreSpeedTier(ctx);
+		await restoreSpeedTier(ctx, true);
 		requestFooterRender();
 	});
 
@@ -424,44 +452,11 @@ export default function (pi: ExtensionAPI) {
 		const model = ctx.model;
 		const key = speedKey(model);
 		const payload = event.payload as { model?: string; service_tier?: unknown } | undefined;
-		if (!key || !payload || payload.model !== model?.id) return;
+		if (!key || !model || !payload || payload.model !== model.id) return;
 		await restoreSpeedTier(ctx);
 		const tier = speedTiers.get(key);
-		if (!tier) return;
-		pendingReports.delete(key);
-		if (payload.service_tier !== undefined) return;
-		pendingReports.set(key, tier);
+		if (!tier || payload.service_tier !== undefined) return;
 		return { ...payload, service_tier: wireTier(tier) };
-	});
-
-	function finishSpeedRequest(provider: string, model: string, served: unknown, ctx: ExtensionContext) {
-		const key = `${provider}/${model}`;
-		const tier = pendingReports.get(key);
-		if (!tier) return;
-		pendingReports.delete(key);
-		if (!ctx.hasUI || served === wireTier(tier) || served === tier) return;
-		const message =
-			typeof served === "string" && ["default", "priority", "fast", "ultrafast", "flex", "scale"].includes(served)
-				? `${tier} miss: served ${served} (${sanitizeStatus(model)})`
-				: `${tier}: tier not confirmed`;
-		if (ctx.mode === "tui") ctx.ui.notify(ctx.ui.theme.fg("warning", message), "info");
-		else ctx.ui.notify(message, "warning");
-	}
-
-	pi.on("provider_stream_event", (event, ctx) => {
-		const data = event.data as { type?: string; response?: { service_tier?: unknown; status?: string } } | null;
-		if (data?.type !== "response.completed" && data?.type !== "response.done") return;
-		if (data.response?.status && data.response.status !== "completed") return;
-		finishSpeedRequest(event.provider, event.model, data.response?.service_tier, ctx);
-	});
-
-	pi.on("message_end", ({ message }, ctx) => {
-		if (message.role !== "assistant") return;
-		if (message.stopReason === "stop" || message.stopReason === "toolUse") {
-			finishSpeedRequest(message.provider, message.model, undefined, ctx);
-		} else {
-			pendingReports.delete(`${message.provider}/${message.model}`);
-		}
 	});
 
 	// Track how long the current prompt has been running.
@@ -485,6 +480,13 @@ export default function (pi: ExtensionAPI) {
 
 		tick();
 		workingTimer = setInterval(tick, 250);
+	});
+
+	pi.on("agent_start", async (_event, ctx) => {
+		const key = speedKey(ctx.model);
+		if (!key || !unverifiedTiers.has(key)) return;
+		await restoreSpeedTier(ctx, true);
+		requestFooterRender();
 	});
 
 	// Report final duration and clean up timers.
@@ -722,18 +724,23 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (arg === "on") {
-				const warning = await canRequestTier(ctx, model, tier);
-				if (warning) {
+				const issue = await getTierIssue(ctx, model, tier);
+				if (issue) {
 					if (speedTiers.get(key) === tier) {
-						speedTiers.set(key, null);
-						pendingReports.delete(key);
+						if (issue === "unverified") {
+							speedTiers.delete(key);
+							unverifiedTiers.add(key);
+						} else {
+							speedTiers.set(key, null);
+						}
 						requestFooterRender();
 					}
-					if (ctx.hasUI) ctx.ui.notify(warning, "warning");
+					if (ctx.hasUI) ctx.ui.notify(tierIssueMessage(issue, key, tier), "warning");
 					return;
 				}
 			}
-			if (arg === "on" || !speedTier || speedTier === tier) {
+			const configuredTier = arg === "off" ? (speedTier ?? readSpeedTier(key)) : tier;
+			if (arg === "on" || !configuredTier || configuredTier === tier) {
 				speedTier = arg === "on" ? tier : null;
 				try {
 					setSpeedTier(key, speedTier);
@@ -756,7 +763,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (event, ctx) => {
 		speedTiers.clear();
-		pendingReports.clear();
+		unverifiedTiers.clear();
 		await restoreSpeedTier(ctx);
 		clearWorkingTimers();
 		workingSince = undefined;
