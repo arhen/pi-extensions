@@ -98,6 +98,7 @@ interface TranscriptRenderer {
 		cancelled?: ReadonlyMap<string, number | undefined>,
 	): { root: Container; dispose(): void };
 	codemodeGuide: string;
+	trackWrites?(pi: ExtensionAPI): void;
 }
 
 export function transcriptRenderer(pi: ExtensionAPI) {

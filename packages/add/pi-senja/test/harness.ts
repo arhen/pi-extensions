@@ -173,7 +173,9 @@ export function createHarness(mode: ExtensionContext["mode"] = "tui") {
 			for (const callback of subscribers) callback();
 		},
 		async emit(event: string, data: Record<string, unknown> = {}) {
-			for (const handler of handlers.get(event) ?? []) await handler({ type: event, ...data }, ctx);
+			let result: unknown;
+			for (const handler of handlers.get(event) ?? []) result = await handler({ type: event, ...data }, ctx);
+			return result;
 		},
 		async emitProviderRequest(payload: unknown) {
 			let currentPayload = payload;

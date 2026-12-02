@@ -1,4 +1,7 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
 	AssistantMessageComponent,
@@ -771,7 +774,7 @@ test("native tool fills disappear from results and image captions, not source an
 	installToolGroups(tui, theme);
 	doc.render(72);
 	const headings = doc.render(72).map(plain).join("\n");
-	expect(headings).toContain("• Edit demo ▸");
+	expect(headings).toContain("• Edit demo +2 -0 ▸");
 	expect(headings).toContain("• Write demo.ts ▸");
 	for (const tool of tools) tool.setExpanded(true);
 	const lines = doc.render(72);
@@ -793,6 +796,46 @@ test("native tool fills disappear from results and image captions, not source an
 	expect(writeEnd - writeStart).toBeGreaterThan(2);
 	for (const line of lines.slice(writeStart - 1, writeEnd + 2)) {
 		expect(line).toContain(theme.getBgAnsi("toolSuccessBg"));
+	}
+});
+
+test("write counts compare against the prior file and stay after each grouped path", async () => {
+	initTheme("dark", false);
+	const h = createHarness();
+	spyOn(h.api, "getAllTools").mockReturnValue([{ name: "write", sourceInfo: { path: "builtin:write" } }] as any);
+	const dir = mkdtempSync(join(tmpdir(), "senja-counts-"));
+	const path = join(dir, "notes.md");
+	const doc = new Container();
+	const chat = new Container();
+	doc.children = [new Container(), new Container(), chat];
+	const tui = { children: [doc], requestRender() {} } as unknown as TUI;
+	const groups = installToolGroups(tui, h.ctx.ui.theme)!;
+	const run = async (id: string, content: string, isError = false) => {
+		const input = { path, content };
+		const event = { toolCallId: id, toolName: "write", input };
+		await h.emit("tool_call", event);
+		if (!isError) writeFileSync(path, content);
+		const result = await h.emit("tool_result", { ...event, isError });
+		const tool = new ToolExecutionComponent("write", id, { ...input, path: "docs/notes.md" }, {}, undefined, tui, dir);
+		tool.updateResult({ content: [], isError, ...JSON.parse(JSON.stringify(result ?? {})) });
+		chat.addChild(tool);
+	};
+	try {
+		await run("new", "old\nkeep\n");
+		expect(doc.render(72).map(plain).join("\n")).toContain("Write docs/notes.md +2 -0 ▸");
+		await run("replace", "new\n\nkeep\n");
+		await run("same", "new\n\nkeep\n");
+		await run("failed", "", true);
+		const rows = doc.render(72).map(plain).join("\n");
+		expect(rows).toContain("├─ docs/notes.md +2 -1 ▸");
+		expect(rows).toContain("├─ docs/notes.md +0 -0 ▸");
+		expect(rows).toContain("└─ docs/notes.md · failed ▸");
+		expect(h.roles).toContainEqual(["toolDiffAdded", "+2"]);
+		expect(h.roles).toContainEqual(["toolDiffRemoved", "-1"]);
+		expect(doc.render(42).map(plain).join("\n")).toContain("… +2 -1 ▸");
+	} finally {
+		groups.dispose();
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
 

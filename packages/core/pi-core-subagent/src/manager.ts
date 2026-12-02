@@ -659,7 +659,10 @@ export class SubagentManager {
 				cwd: childCwd,
 				agentDir: getAgentDir(),
 				noExtensions: true,
-				extensionFactories: await codemodeFactories(),
+				extensionFactories: [
+					...((await codemodeFactories()) ?? []),
+					...(renderer?.trackWrites ? [renderer.trackWrites] : []),
+				],
 				appendSystemPromptOverride: (base) => [
 					...base,
 					[prompt?.trim(), subagentInstruction, renderer?.codemodeGuide].filter(Boolean).join("\n\n"),

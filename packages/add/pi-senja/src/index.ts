@@ -21,6 +21,7 @@ import type { ExtensionAPI, ExtensionContext, Theme, ThemeColor } from "@earendi
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
+import { trackWrites } from "./diff-counts.ts";
 import { createTranscriptView, formatDuration, installToolGroups } from "./tool-groups.ts";
 
 // ── Visual primitives ────────────────────────────────────────────────────────
@@ -382,6 +383,7 @@ export default function (pi: ExtensionAPI) {
 	let renderHandle: RenderHandle | undefined;
 	let disposeFooter: (() => void) | undefined;
 	let enabled = true;
+	trackWrites(pi, () => enabled);
 	const starts = new Map<string, number>();
 	const cancelled = new Map<string, number | undefined>();
 	function startCall(id: string) {
@@ -418,7 +420,8 @@ export default function (pi: ExtensionAPI) {
 	const guide =
 		"Start each codemode script with a // @title: comment describing its planned action in a short verb phrase (e.g. // @title: Find the goal notice renderer). If using // @options:, put the title on the next line.";
 	const unsubscribeTranscript = pi.events.on("pi:transcript-renderer", (accept) => {
-		if (enabled && typeof accept === "function") accept({ mount: createTranscriptView, codemodeGuide: guide });
+		if (enabled && typeof accept === "function")
+			accept({ mount: createTranscriptView, codemodeGuide: guide, trackWrites });
 	});
 	pi.on("before_agent_start", (event, ctx) => {
 		if (!enabled || ctx.mode !== "tui" || !event.systemPromptOptions?.selectedTools.includes("codemode")) return;

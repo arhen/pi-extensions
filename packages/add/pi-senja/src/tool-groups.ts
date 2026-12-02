@@ -23,6 +23,8 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 
+import { countDiff } from "./diff-counts.ts";
+
 type ToolRow = Component & {
 	toolName: string;
 	toolCallId: string;
@@ -34,7 +36,7 @@ type ToolRow = Component & {
 	result?: {
 		isError: boolean;
 		durationMs?: number;
-		details?: { diff?: string };
+		details?: { diff?: string; senjaCounts?: ReturnType<typeof countDiff> };
 		content?: { type: string; text?: string }[];
 	};
 	setExpanded(value: boolean): void;
@@ -498,6 +500,7 @@ export function createTranscriptView(
 	let animation: ReturnType<typeof setInterval> | undefined;
 	let pressed: Component | undefined;
 	let settle: ReturnType<typeof setTimeout> | undefined;
+	const editCounts = new WeakMap<object, ReturnType<typeof countDiff>>();
 	const calls = new WeakMap<
 		Component,
 		{
@@ -643,7 +646,13 @@ export function createTranscriptView(
 				}
 				const active = motion && tool.isPartial && !error && width > 1;
 				animating ||= active || !!elapsed;
-				const labelKey = `${revision}:${width}:${grouped}:${last}:${open}:${state}:${elapsed}:${duration ?? ""}:${active ? frame : 0}:${subject}`;
+				const result = !tool.isPartial && !error ? tool.result : undefined;
+				let counts = name === "write" ? result?.details?.senjaCounts : undefined;
+				if (name === "edit" && result && typeof result.details?.diff === "string") {
+					counts = editCounts.get(result) ?? countDiff(result.details.diff);
+					editCounts.set(result, counts);
+				}
+				const labelKey = `${counts?.added}:${counts?.removed}:${revision}:${width}:${grouped}:${last}:${open}:${state}:${elapsed}:${duration ?? ""}:${active ? frame : 0}:${subject}`;
 				if (labelKey !== call.labelKey) {
 					call.labelKey = labelKey;
 					const available = rowWidth - branch.length - 2;
@@ -661,8 +670,17 @@ export function createTranscriptView(
 					const title = () =>
 						state === "preparing…" ? ` ${theme.fg("warning", "•")} ${theme.fg("toolTitle", summary(name))}` : heading();
 					const caption = grouped ? label : !name ? " •" : subject ? `${title()} ${label}` : title();
-					const script = truncateToWidth(caption, Math.max(0, available - visibleWidth(status)), "…");
-					const line = `${script}${status} ${icon}`;
+					const stats =
+						counts &&
+						Number.isSafeInteger(counts.added) &&
+						counts.added >= 0 &&
+						Number.isSafeInteger(counts.removed) &&
+						counts.removed >= 0
+							? ` ${theme.fg("toolDiffAdded", `+${counts.added}`)} ${theme.fg("toolDiffRemoved", `-${counts.removed}`)}`
+							: "";
+					const tail = stats && visibleWidth(stats) + (grouped ? 1 : 9) <= available ? stats : status;
+					const script = truncateToWidth(caption, Math.max(0, available - visibleWidth(tail)), "…");
+					const line = `${script}${tail} ${icon}`;
 					call.label.setText(rowWidth <= 1 ? icon : theme.fg("dim", branch) + (active ? shimmer(line, frame) : line));
 				}
 				rows.push(call.row);
