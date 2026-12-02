@@ -50,6 +50,23 @@ function footerText(h: ReturnType<typeof createHarness>, width = 400): string[] 
 }
 
 describe("startup and toggle", () => {
+	test("codemode title guidance is scoped to enabled interactive runs and not duplicated", async () => {
+		const h = createHarness();
+		const options = { selectedTools: ["read"], promptGuidelines: [] as string[] };
+		const run = () => h.emit("before_agent_start", { systemPromptOptions: options });
+		await run();
+		expect(options.promptGuidelines).toEqual([]);
+		options.selectedTools.push("codemode");
+		await run();
+		await run();
+		expect(options.promptGuidelines).toHaveLength(1);
+		expect(options.promptGuidelines[0]).toContain("// @title:");
+		await h.toggle();
+		options.promptGuidelines.length = 0;
+		await run();
+		expect(options.promptGuidelines).toEqual([]);
+	});
+
 	test("factory only registers; terminal startup installs Senja header/footer/theme", async () => {
 		const h = createHarness();
 		expect([...h.commands.keys()]).toEqual(["senja"]);
@@ -179,7 +196,10 @@ describe("state and cleanup", () => {
 		await h.emit("agent_start");
 		expect(startInterval).toHaveBeenCalledWith(expect.any(Function), 250);
 		expect(h.ui.setWorkingMessage).toHaveBeenLastCalledWith("Working… 0s");
-		tick(65_000);
+		const frames = h.render.mock.calls.length;
+		tick(250);
+		expect(h.render).toHaveBeenCalledTimes(frames);
+		tick(64_750);
 		expect(h.ui.setWorkingMessage).toHaveBeenLastCalledWith("Working… 1m 5s");
 		expect(footerText(h)[1]).toContain("working 1m 5s");
 		await h.emit("agent_end");
@@ -310,6 +330,36 @@ describe("header and footer rendering", () => {
 			}
 		}
 		await h.emit("session_shutdown");
+	});
+
+	test("cache header layout and append-only session scans, not live footer fields", async () => {
+		const h = createHarness();
+		let count = 0;
+		let leaf = "root";
+		const manager = Object.assign(h.ctx.sessionManager, {
+			getEntryCount: () => count,
+			getSessionId: () => "session",
+			getLeafId: () => leaf,
+		});
+		const entries = spyOn(manager, "getEntries");
+		await h.emit("session_start", { reason: "new" });
+		const header = h.header!.render(100);
+		expect(h.header!.render(100)).toBe(header);
+		h.header!.invalidate();
+		expect(h.header!.render(100)).not.toBe(header);
+		footerText(h);
+		h.setBranch("live");
+		expect(footerText(h)[0]).toContain("branch live");
+		expect(entries).toHaveBeenCalledTimes(1);
+		h.setEntries([assistantEntry(40, 2, 0, 0, 0)]);
+		count++;
+		expect(footerText(h)[1]).toContain("in ↑40");
+		leaf = "fork";
+		h.setUsage({ tokens: 12, contextWindow: 100, percent: 12 });
+		expect(footerText(h)[1]).toContain("12.0%");
+		h.ctx.model = { ...h.ctx.model!, id: "different" };
+		footerText(h);
+		expect(entries).toHaveBeenCalledTimes(4);
 	});
 
 	test("location, provider, effort, aggregate usage, latest cache, context, subscription, sorted statuses", async () => {

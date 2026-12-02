@@ -34,7 +34,7 @@ export function createHarness(mode: ExtensionContext["mode"] = "tui") {
 	};
 	const handlers = new Map<string, Handler[]>();
 	const commands = new Map<string, Command>();
-	const roles: Array<[ThemeColor, string]> = [];
+	const roles: Array<[ThemeColor | Parameters<Theme["bg"]>[0], string]> = [];
 	const theme = {
 		fg(role: ThemeColor, text: string) {
 			roles.push([role, text]);
@@ -43,8 +43,14 @@ export function createHarness(mode: ExtensionContext["mode"] = "tui") {
 			const rgb = [1, 3, 5].map((start) => parseInt(hex.slice(start, start + 2), 16));
 			return `\x1b[38;2;${rgb.join(";")}m${text}\x1b[39m`;
 		},
+		getBgAnsi: () => "\x1b[48;5;8m",
+		bg(role: Parameters<Theme["bg"]>[0], text: string) {
+			roles.push([role, text]);
+			return `\x1b[48;5;8m${text}\x1b[49m`;
+		},
+		italic: (text: string) => `\x1b[3m${text}\x1b[23m`,
 		bold: (text: string) => `\x1b[1m${text}\x1b[22m`,
-	} as Theme;
+	} as unknown as Theme;
 	const render = mock(() => {});
 	const tui = { requestRender: render } as unknown as TUI;
 	const subscribers = new Set<() => void>();

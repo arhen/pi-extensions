@@ -11,10 +11,12 @@
  */
 
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import type { AssistantMessage, ThinkingLevel } from "@earendil-works/pi-ai";
+import type { ThinkingLevel } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+
+import { formatDuration, installToolGroups } from "./tool-groups.ts";
 
 // ── Visual primitives ────────────────────────────────────────────────────────
 
@@ -55,20 +57,6 @@ function fmtTokens(n: number): string {
 	if (n < 1_000_000) return `${Math.round(n / 1000)}k`;
 	if (n < 10_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
 	return `${Math.round(n / 1_000_000)}M`;
-}
-
-/** Format milliseconds as a human-readable duration. */
-function formatDuration(ms: number): string {
-	const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-	if (totalSeconds < 60) return `${totalSeconds}s`;
-
-	const s = totalSeconds % 60;
-	const totalMinutes = Math.floor(totalSeconds / 60);
-	if (totalMinutes < 60) return `${totalMinutes}m ${s}s`;
-
-	const m = totalMinutes % 60;
-	const h = Math.floor(totalMinutes / 60);
-	return `${h}h ${m}m ${s}s`;
 }
 
 /** Right-align two text blocks, truncating left if they don't both fit. */
@@ -260,13 +248,40 @@ function renderHeader(theme: Theme, width: number): string[] {
 	return lines.map((line) => truncateToWidth(line, width, ellipsis));
 }
 
-function applyHeader(ctx: ExtensionContext): void {
-	ctx.ui.setHeader((_tui, theme) => ({
-		render(width: number): string[] {
-			return renderHeader(theme, width);
-		},
-		invalidate() {},
-	}));
+function readUsage(ctx: ExtensionContext) {
+	let totalInput = 0;
+	let totalOutput = 0;
+	let totalCost = 0;
+	let latestCacheHitRate: number | undefined;
+
+	for (const entry of ctx.sessionManager.getEntries()) {
+		if (entry.type === "message" && entry.message.role === "assistant") {
+			const m = entry.message;
+			totalInput += m.usage.input;
+			totalOutput += m.usage.output;
+			totalCost += m.usage.cost.total;
+
+			const promptTokens = m.usage.input + m.usage.cacheRead + m.usage.cacheWrite;
+			latestCacheHitRate = promptTokens > 0 ? (m.usage.cacheRead / promptTokens) * 100 : undefined;
+		}
+	}
+	return { totalInput, totalOutput, totalCost, latestCacheHitRate, contextUsage: ctx.getContextUsage() };
+}
+
+function applyHeader(ctx: ExtensionContext, starts: ReadonlyMap<string, number>): void {
+	ctx.ui.setHeader((tui, theme) => {
+		let cached: { width: number; lines: string[] } | undefined;
+		return {
+			...installToolGroups(tui, theme, starts),
+			render(width: number) {
+				if (cached?.width !== width) cached = { width, lines: renderHeader(theme, width) };
+				return cached.lines;
+			},
+			invalidate() {
+				cached = undefined;
+			},
+		};
+	});
 }
 
 function restoreHeader(ctx: ExtensionContext): void {
@@ -291,10 +306,25 @@ export default function (pi: ExtensionAPI) {
 	let renderHandle: RenderHandle | undefined;
 	let disposeFooter: (() => void) | undefined;
 	let enabled = true;
+	const starts = new Map<string, number>();
+	pi.on("tool_execution_start", (event, ctx) => {
+		if (ctx.mode === "tui" && !event.parentToolCallId) starts.set(event.toolCallId, performance.now());
+	});
+	pi.on("tool_execution_end", (event) => {
+		starts.delete(event.toolCallId);
+	});
 	let workingSince: number | undefined;
 	let workingTimer: ReturnType<typeof setInterval> | undefined;
 	let lastDoneIn: number | undefined;
 	let modeWorkingMessage: string | undefined;
+
+	pi.on("before_agent_start", (event, ctx) => {
+		if (!enabled || ctx.mode !== "tui" || !event.systemPromptOptions?.selectedTools.includes("codemode")) return;
+		const guide =
+			"Start each codemode script with a // @title: comment describing its planned action in a short verb phrase (e.g. // @title: Find the goal notice renderer). If using // @options:, put the title on the next line.";
+		const { promptGuidelines } = event.systemPromptOptions;
+		if (!promptGuidelines.includes(guide)) promptGuidelines.push(guide);
+	});
 
 	const unsubscribeMode = pi.events.on("pi-mode:working-message", (message) => {
 		if (message === undefined || typeof message === "string") modeWorkingMessage = message || undefined;
@@ -323,11 +353,15 @@ export default function (pi: ExtensionAPI) {
 
 		if (ctx.mode !== "tui") return;
 
+		let lastMessage: string | undefined;
 		const tick = () => {
 			if (workingSince === undefined) return;
 			const elapsed = formatDuration(Date.now() - workingSince);
+			const message = `${modeWorkingMessage ?? "Working…"} ${elapsed}`;
+			if (message === lastMessage) return;
 			try {
-				ctx.ui.setWorkingMessage(`${modeWorkingMessage ?? "Working…"} ${elapsed}`);
+				ctx.ui.setWorkingMessage(message);
+				lastMessage = message;
 			} catch {
 				// Ignore if the UI is already torn down.
 			}
@@ -380,34 +414,25 @@ export default function (pi: ExtensionAPI) {
 				}
 			};
 			disposeFooter = dispose;
+			let cached: { key: string; model: ExtensionContext["model"]; usage: ReturnType<typeof readUsage> } | undefined;
 
 			return {
 				dispose,
 				invalidate() {
-					// Stateless render; nothing to cache.
+					cached = undefined;
 				},
 				render(width: number): string[] {
 					if (width <= 0) return [];
-					// ── Aggregate usage across every assistant message ───────────────
-					let totalInput = 0;
-					let totalOutput = 0;
-					let totalCost = 0;
-					let latestCacheHitRate: number | undefined;
-
-					for (const entry of ctx.sessionManager.getEntries()) {
-						if (entry.type === "message" && entry.message.role === "assistant") {
-							const m = entry.message as AssistantMessage;
-							totalInput += m.usage.input;
-							totalOutput += m.usage.output;
-							totalCost += m.usage.cost.total;
-
-							const promptTokens = m.usage.input + m.usage.cacheRead + m.usage.cacheWrite;
-							latestCacheHitRate = promptTokens > 0 ? (m.usage.cacheRead / promptTokens) * 100 : undefined;
-						}
+					const manager = ctx.sessionManager;
+					// Pi's session is append-only; older hosts without the cheap entry count use the uncached path.
+					const key =
+						"getEntryCount" in manager && typeof manager.getEntryCount === "function"
+							? `${manager.getSessionId()}:${manager.getLeafId()}:${manager.getEntryCount()}`
+							: "";
+					if (!cached || !key || cached.key !== key || cached.model !== ctx.model) {
+						cached = { key, model: ctx.model, usage: readUsage(ctx) };
 					}
-
-					// ── Context usage for the active model ───────────────────────────
-					const contextUsage = ctx.getContextUsage();
+					const { totalInput, totalOutput, totalCost, latestCacheHitRate, contextUsage } = cached.usage;
 					const contextWindow = contextUsage?.contextWindow ?? ctx.model?.contextWindow ?? 0;
 					const contextTokens = contextUsage?.tokens ?? null;
 					const contextPercent = contextUsage?.percent ?? null;
@@ -433,7 +458,7 @@ export default function (pi: ExtensionAPI) {
 						locationBlock += ` ${theme.fg("dim", "session")} ${theme.fg("text", sessionName)}`;
 					}
 
-					let modelBlock = `${theme.fg(providerColor(provider), String(provider))} ${theme.fg("dim", GLYPH.square)} ${theme.fg("text", modelId)}`;
+					let modelBlock = `${theme.fg(providerColor(provider), provider)} ${theme.fg("dim", GLYPH.square)} ${theme.fg("text", modelId)}`;
 					if (reasoning) {
 						const level = pi.getThinkingLevel();
 						modelBlock += ` ${theme.fg("dim", GLYPH.square)} ${theme.fg(effortColor(level), level)}`;
@@ -531,7 +556,7 @@ export default function (pi: ExtensionAPI) {
 
 	// Toggle command.
 	pi.registerCommand("senja", {
-		description: "Toggle the Senja header and footer",
+		description: "Toggle the Senja header, footer, and tool groups",
 		handler: async (_args, ctx) => {
 			if (ctx.mode !== "tui") {
 				if (ctx.hasUI) ctx.ui.notify("Senja requires terminal UI mode", "info");
@@ -540,7 +565,7 @@ export default function (pi: ExtensionAPI) {
 			enabled = !enabled;
 			if (enabled) {
 				applyFooter(ctx);
-				applyHeader(ctx);
+				applyHeader(ctx, starts);
 				ctx.ui.notify("Senja enabled", "info");
 			} else {
 				restoreFooter(ctx);
@@ -568,7 +593,7 @@ export default function (pi: ExtensionAPI) {
 
 		if (enabled) {
 			applyFooter(ctx);
-			applyHeader(ctx);
+			applyHeader(ctx, starts);
 		} else {
 			restoreFooter(ctx);
 			restoreHeader(ctx);
@@ -576,6 +601,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		starts.clear();
 		unsubscribeMode();
 		modeWorkingMessage = undefined;
 		clearWorkingTimers();
