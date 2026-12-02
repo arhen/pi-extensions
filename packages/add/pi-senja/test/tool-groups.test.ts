@@ -569,6 +569,51 @@ test("thinking travels with the following call, not the history count or its dis
 	expect(out()).toMatch(/read file ▸[\s\S]*Provider warning: prefix_mismatch[\s\S]*read file ▸/);
 });
 
+test("fenced replies show a plain shaded panel without changing inline code or the stored message", () => {
+	initTheme("dark", false);
+	const h = createHarness();
+	const doc = new Container();
+	const chat = new Container();
+	doc.children = [new Container(), new Container(), chat];
+	const tui = { children: [doc], requestRender() {} } as unknown as TUI;
+	const text = [
+		"Before `inline`",
+		"",
+		"```sh",
+		"cd /demo &&",
+		"  npm run check",
+		"",
+		"echo " + "界".repeat(24),
+		"```",
+		"",
+		"After",
+	].join("\n");
+	const message = { role: "assistant", content: [{ type: "text", text }] } as AssistantMessage;
+	chat.addChild(new AssistantMessageComponent(message));
+	const native = doc.render(34).map(plain);
+	const view = installToolGroups(tui, h.ctx.ui.theme)!;
+	const rows = doc.render(34);
+	const lines = rows.map(plain);
+	expect(lines.join("\n")).not.toContain("```");
+	expect(lines.find((line) => line.includes("Before"))).toBe(native.find((line) => line.includes("Before")));
+	expect(lines.some((line) => /● ● ●\s+sh/.test(line))).toBe(true);
+	expect(
+		lines.find((line) => line.includes("npm"))!.indexOf("npm") -
+			lines.find((line) => line.includes("/demo"))!.indexOf("cd"),
+	).toBe(2);
+	expect(lines.join("")).toContain("cd /demo &&");
+	expect(lines.every((line) => visibleWidth(line) <= 34)).toBe(true);
+	const start = lines.findIndex((line) => line.includes("● ● ●"));
+	const last = lines.findIndex((line) => line.trim() === "After");
+	expect(rows.slice(start, last - 1).every((line) => line.includes("\x1b[48;5;8m"))).toBe(true);
+	const wide = doc.render(130).find((line) => plain(line).includes("● ● ●"))!;
+	expect(visibleWidth(wide.trimEnd())).toBeLessThan(90);
+	expect(doc.render(14).map(plain).join("")).not.toContain("● ● ●");
+	expect(message.content).toEqual([{ type: "text", text }]);
+	view.dispose();
+	expect(doc.render(34).map(plain)).toEqual(native);
+});
+
 test("standalone thinking shows a bulb while live, becomes Thought, and leaves reply text unmarked", () => {
 	initTheme("dark", false);
 	const doc = new Container();

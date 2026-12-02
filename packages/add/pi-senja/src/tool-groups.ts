@@ -431,6 +431,64 @@ export function createTranscriptView(
 	const previews = new WeakSet<Component>();
 	type Thought = ReturnType<typeof thinkingRow>;
 	const originals = new WeakMap<Component, MouseRegion>();
+	const styledMarkdown = new WeakSet<Markdown>();
+	function styleFences(part: Markdown) {
+		if (styledMarkdown.has(part) || Object.hasOwn(part, "renderToken")) return;
+		const native = Reflect.get(part, "renderToken");
+		if (typeof native !== "function") return;
+		// ponytail: Pi has no block renderer hook; override this instance only while its native token method exists.
+		Reflect.set(
+			part,
+			"renderToken",
+			(token: { type: string; text: string; lang?: string; raw?: string }, width: number, ...rest: unknown[]) => {
+				if (token.type !== "code" || !/^ {0,3}(?:`{3,}|~{3,})/.test(token.raw ?? "") || width < 1)
+					return native.call(part, token, width, ...rest);
+				const source = stripTerminalSequences(token.text)
+					.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "")
+					.replace(/\t/g, "    ")
+					.split("\n");
+				const lang = summary(token.lang).split(" ")[0] || "code";
+				const framed = width >= 24;
+				const rim = framed ? 2 : 0;
+				const pad = width >= 8 ? 2 : 0;
+				const inner = Math.min(
+					width - 2 * (pad + rim),
+					source.reduce((n, s) => Math.max(n, visibleWidth(s)), Math.max(18, visibleWidth(lang) + 12)),
+				);
+				const matte = (length: number) => {
+					const space = " ".repeat(length);
+					return theme.colors
+						? theme.style(space, { bg: theme.colors.customMessageLabel })
+						: theme.bg("customMessageBg", space);
+				};
+				const edge = matte(rim);
+				const line = (text: string) =>
+					edge +
+					theme.bg(
+						"toolSuccessBg",
+						" ".repeat(pad) + text + " ".repeat(Math.max(0, inner + pad - visibleWidth(text))),
+					) +
+					edge;
+				const cap = matte(inner + 2 * (pad + rim));
+				const dots = framed
+					? [theme.fg("error", "●"), theme.fg("warning", "●"), theme.fg("success", "●")].join(" ")
+					: "";
+				const label = truncateToWidth(lang, inner - visibleWidth(dots), "…");
+				const gap = Math.max(0, Math.floor((inner - visibleWidth(label)) / 2) - visibleWidth(dots));
+				const lines = [line(dots + " ".repeat(gap) + theme.fg("muted", label)), line("")];
+				if (framed) lines.unshift(cap);
+				for (const logical of source) {
+					for (const row of wrapTextWithAnsi(logical, inner)) lines.push(line(theme.fg("text", row)));
+				}
+				lines.push(line(""));
+				if (framed) lines.push(cap);
+				if (rest[0] && rest[0] !== "space") lines.push("");
+				return lines;
+			},
+		);
+		styledMarkdown.add(part);
+		part.invalidate();
+	}
 	function styleThoughts(message: AssistantMessageComponent): Thought[] | undefined {
 		const [content] = message.children;
 		if (message.children.length !== 1 || !(content instanceof Container)) return;
@@ -438,6 +496,7 @@ export function createTranscriptView(
 		let onlyThoughts = true;
 		for (const [i, part] of content.children.entries()) {
 			if (part instanceof Spacer) continue;
+			if (part instanceof Markdown) styleFences(part);
 			const region = originals.get(part) ?? part;
 			const child = region instanceof MouseRegion ? Reflect.get(region, "child") : undefined;
 			if (!(region instanceof MouseRegion) || !(child instanceof Text || child instanceof Markdown)) {
@@ -700,6 +759,10 @@ export function createTranscriptView(
 				const [content] = message.children;
 				if (content instanceof Container) {
 					for (const [i, part] of content.children.entries()) {
+						if (part instanceof Markdown && styledMarkdown.has(part)) {
+							Reflect.deleteProperty(part, "renderToken");
+							part.invalidate();
+						}
 						const original = originals.get(part);
 						if (original) content.children[i] = original;
 					}
