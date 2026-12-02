@@ -26,12 +26,11 @@ import {
 type ToolRow = Component & {
 	toolName: string;
 	toolCallId: string;
-	executionStarted: boolean;
 	args?: Record<string, unknown>;
 	isPartial: boolean;
 	expanded: boolean;
 	outputPad?: number;
-	result?: { isError: boolean; content?: { type: string; text?: string }[] };
+	result?: { isError: boolean; durationMs?: number; content?: { type: string; text?: string }[] };
 	setExpanded(value: boolean): void;
 };
 
@@ -341,7 +340,12 @@ export function formatDuration(ms: number): string {
 	return `${h}h ${m}m ${s}s`;
 }
 
-export function installToolGroups(tui: TUI, theme: Theme, starts?: ReadonlyMap<string, number>) {
+export function installToolGroups(
+	tui: TUI,
+	theme: Theme,
+	starts?: ReadonlyMap<string, number>,
+	cancelled?: ReadonlyMap<string, number | undefined>,
+) {
 	// ponytail: Pi 1.x exposes per-tool renderers, not transcript grouping; leave unknown layouts alone until Pi ships a group hook.
 	const document = tui.children?.[0];
 	if (!(document instanceof Container) || document.children.length !== 3) return;
@@ -488,7 +492,6 @@ export function installToolGroups(tui: TUI, theme: Theme, starts?: ReadonlyMap<s
 		chat.invalidate();
 	};
 	view.render = (width) => {
-		const rowWidth = Math.max(1, Math.floor(width / 2));
 		let animating = false;
 		const rows: Component[] = [];
 		let run: ToolRow[] = [];
@@ -499,10 +502,18 @@ export function installToolGroups(tui: TUI, theme: Theme, starts?: ReadonlyMap<s
 			const first = run[0];
 			if (!first) return;
 			const grouped = run.length > 1;
-			const failed = run.reduce((n, tool) => (tool.result?.isError ? n + 1 : n), 0);
+			let failed = 0;
+			let interrupted = 0;
+			for (const tool of run) {
+				if (!tool.result?.isError) continue;
+				if (cancelled?.has(tool.toolCallId)) interrupted++;
+				else failed++;
+			}
 			const heading = () => {
 				const [verb] = describe(first);
-				const dot = theme.fg(failed ? "error" : run.some((tool) => tool.isPartial) ? "warning" : "success", "•");
+				const settled = interrupted ? "muted" : "success";
+				const role = failed ? "error" : run.some((tool) => tool.isPartial) ? "warning" : settled;
+				const dot = theme.fg(role, "•");
 				const action = theme.bold(theme.fg("customMessageLabel", verb || summary(name)));
 				return ` ${dot} ${action}${verb ? ` ${theme.fg("toolTitle", summary(name))}` : ""}`;
 			};
@@ -550,11 +561,13 @@ export function installToolGroups(tui: TUI, theme: Theme, starts?: ReadonlyMap<s
 				const last = i === run.length - 1;
 				const [, subject] = describe(tool);
 				const start = tool.isPartial ? starts?.get(tool.toolCallId) : undefined;
-				const running = tool.executionStarted || start !== undefined;
-				const state = tool.result?.isError ? "failed" : !tool.isPartial ? "" : running ? "running" : "preparing…";
+				const error = tool.result?.isError && (cancelled?.has(tool.toolCallId) ? "cancelled" : "failed");
+				const state = error || (!tool.isPartial ? "" : name ? "running" : "preparing…");
+				const duration =
+					state === "cancelled" ? (cancelled?.get(tool.toolCallId) ?? tool.result?.durationMs) : undefined;
 				const elapsed = start === undefined ? "" : formatDuration(performance.now() - start);
 				const regions = before.get(tool);
-				const branch = grouped && rowWidth >= 9 ? (last ? "   └─ " : "   ├─ ") : "";
+				const branch = grouped && width >= 9 ? (last ? "   └─ " : "   ├─ ") : "";
 				const guide = width < 8 ? "" : !grouped ? "   " : last ? "      " : "   │  ";
 				if (regions) {
 					for (const row of regions) {
@@ -563,26 +576,27 @@ export function installToolGroups(tui: TUI, theme: Theme, starts?: ReadonlyMap<s
 						rows.push(row);
 					}
 				}
-				const active = motion && tool.isPartial && state !== "failed" && width > 1;
+				const active = motion && tool.isPartial && !error && width > 1;
 				animating ||= active || !!elapsed;
-				const labelKey = `${revision}:${width}:${grouped}:${last}:${open}:${state}:${elapsed}:${active ? frame : 0}:${subject}`;
+				const labelKey = `${revision}:${width}:${grouped}:${last}:${open}:${state}:${elapsed}:${duration ?? ""}:${active ? frame : 0}:${subject}`;
 				if (labelKey !== call.labelKey) {
 					call.labelKey = labelKey;
-					const available = rowWidth - branch.length - 2;
+					const available = width - branch.length - 2;
 					let suffix = state ? ` · ${state}` : "";
-					if (elapsed) {
+					if (duration !== undefined) {
+						const timed = `${suffix} · ${formatDuration(duration)}`;
+						if (timed.length < available) suffix = timed;
+					} else if (elapsed) {
 						const full = `${suffix} ${elapsed}`;
 						suffix = full.length < available ? full : ` · ${elapsed}`;
 					}
 					const icon = theme.fg("muted", open ? "▾" : "▸");
 					const status = suffix.length < available ? theme.fg(state === "failed" ? "error" : "muted", suffix) : "";
 					const label = theme.fg("dim", subject || summary(name));
-					const head = () =>
-						state === "preparing…" ? ` ${theme.fg("warning", "•")} ${theme.fg("toolTitle", summary(name))}` : heading();
-					const caption = grouped ? label : subject ? `${head()} ${label}` : head();
+					const caption = grouped ? label : !name ? " •" : subject ? `${heading()} ${label}` : heading();
 					const script = truncateToWidth(caption, Math.max(0, available - visibleWidth(status)), "…");
 					const line = `${script}${status} ${icon}`;
-					call.label.setText(rowWidth <= 1 ? icon : theme.fg("dim", branch) + (active ? shimmer(line, frame) : line));
+					call.label.setText(width <= 1 ? icon : theme.fg("dim", branch) + (active ? shimmer(line, frame) : line));
 				}
 				rows.push(call.row);
 				if (open) {

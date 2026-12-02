@@ -47,10 +47,10 @@ test("keep headings fixed; open and close each native tool row independently", (
 	const first = tool("codemode", "one()");
 	const second = tool("codemode", "two()");
 	chat.addChild(first);
-	expect(output()).toContain("• codemode one() · preparing… ▸");
+	expect(output()).toContain("• Ran codemode one() · running ▸");
 	chat.addChild(new AssistantMessageComponent());
 	chat.addChild(second);
-	expect(output()).toContain("├─ one() · preparing… ▸");
+	expect(output()).toContain("├─ one() · running ▸");
 	for (const [row, result] of [
 		[first, "FIRST"],
 		[second, "SECOND"],
@@ -59,7 +59,7 @@ test("keep headings fixed; open and close each native tool row independently", (
 	}
 	const bash = tool("bash", "echo demo");
 	chat.addChild(bash);
-	expect(output()).toContain("• bash echo demo · preparing… ▸");
+	expect(output()).toContain("• Ran bash echo demo · running ▸");
 	bash.updateResult({ content: [{ type: "text", text: "line1\nline2\nline3\nline4" }], isError: true });
 	const third = tool("codemode", "three()");
 	third.updateResult({ content: [], isError: false });
@@ -112,7 +112,7 @@ test("keep headings fixed; open and close each native tool row independently", (
 		expect(narrow.filter((line) => line.includes("▸"))).toHaveLength(6);
 		expect(narrow.every((line) => visibleWidth(line) <= width)).toBe(true);
 		const summaries = narrow.filter((line) => line.trimEnd().endsWith("▸"));
-		expect(summaries.every((line) => visibleWidth(line.trimEnd()) <= Math.floor(width / 2))).toBe(true);
+		expect(summaries.every((line) => visibleWidth(line.trimEnd()) <= width)).toBe(true);
 		expect(narrow.at(-1)?.trimEnd()).toMatch(/…(?: · running)? ▸$/);
 	}
 	groups.dispose();
@@ -134,6 +134,9 @@ test("codemode rows use the declared plan, not title-like text inside a script",
 		chat.addChild(tool);
 	};
 	const out = () => doc.render(72).map(plain).join("\n");
+	add("// @title: Check the release baseline and current changes\ntext(0);");
+	expect(out()).toContain("Ran codemode Check the release baseline and current changes ▸");
+	chat.clear();
 	add("// @title: Inspect checks\ntext(1);");
 	expect(out()).toContain("Ran codemode Inspect checks ▸");
 	expect(out()).not.toContain("text(1)");
@@ -247,7 +250,7 @@ test("goal-ui notices fold independently without swallowing other custom message
 	expect(out()).toContain("Tokens used: 12");
 });
 
-test("elapsed starts at execution, not preparation, and tracks parallel calls without motion", () => {
+test("elapsed tracks per-call starts independently without motion", () => {
 	initTheme("dark", false);
 	const saved = process.env.REDUCE_MOTION;
 	process.env.REDUCE_MOTION = "1";
@@ -265,7 +268,7 @@ test("elapsed starts at execution, not preparation, and tracks parallel calls wi
 		const b = new ToolExecutionComponent("bash", "b", { command: "pwd" }, {}, undefined, tui, "/");
 		chat.addChild(a);
 		const out = (width = 120) => doc.render(width).map(plain).join("\n");
-		expect(out()).toContain("bash · preparing… ▸");
+		expect(out()).toContain("bash · running ▸");
 		expect(timer).not.toHaveBeenCalled();
 		a.updateArgs({ command: "sleep 90" });
 		starts.set("a", 123_000);
@@ -274,7 +277,7 @@ test("elapsed starts at execution, not preparation, and tracks parallel calls wi
 		now.mockReturnValue(213_000);
 		chat.addChild(b);
 		expect(out()).toContain("sleep 90 · running 1m 30s ▸");
-		expect(out()).toContain("pwd · preparing… ▸");
+		expect(out()).toContain("pwd · running ▸");
 		starts.set("b", 212_000);
 		expect(out()).toContain("pwd · running 1s ▸");
 		expect(timer).toHaveBeenCalledTimes(1);
@@ -284,7 +287,7 @@ test("elapsed starts at execution, not preparation, and tracks parallel calls wi
 				.split("\n")
 				.filter((line) => line.includes("▸"));
 			expect(rows).toHaveLength(2);
-			expect(rows.every((line) => visibleWidth(line.trimEnd()) <= width / 2)).toBe(true);
+			expect(rows.every((line) => visibleWidth(line.trimEnd()) <= width)).toBe(true);
 		}
 		a.updateResult({ content: [], isError: false });
 		expect(out()).not.toContain("1m 30s");
@@ -299,6 +302,77 @@ test("elapsed starts at execution, not preparation, and tracks parallel calls wi
 		clear.mockRestore();
 		if (saved === undefined) delete process.env.REDUCE_MOTION;
 		else process.env.REDUCE_MOTION = saved;
+	}
+});
+
+test("named calls run while streaming; confirmed aborts keep disclosure and do not count as failures", async () => {
+	initTheme("dark", false);
+	const h = createHarness();
+	await h.emit("session_start", { reason: "resume" });
+	const doc = new Container();
+	const chat = new Container();
+	doc.children = [new Container(), new Container(), chat];
+	const tui = { children: [doc], requestRender() {} } as unknown as TUI;
+	const header = h.ui.setHeader.mock.calls.at(-1)?.[0]?.(tui, h.ctx.ui.theme);
+	const out = () => doc.render(72).map(plain).join("\n");
+	const add = (name: string, id: string) => {
+		const tool = new ToolExecutionComponent(name, id, { code: id }, {}, undefined, tui, "/");
+		chat.addChild(tool);
+		return tool;
+	};
+	const failure = { isError: true, content: [{ type: "text" as const, text: "Operation aborted" }] };
+	const now = spyOn(performance, "now").mockReturnValue(1000);
+	const writeArgs = (id: string) =>
+		h.emit("message_update", {
+			assistantMessageEvent: {
+				type: "toolcall_delta",
+				contentIndex: 0,
+				partial: { content: [{ type: "toolCall", id, name: "codemode" }] },
+			},
+		});
+	try {
+		const unknown = add("", "?");
+		expect(out()).toContain("preparing…");
+		chat.removeChild(unknown);
+		const a = add("codemode", "a");
+		await writeArgs("a");
+		expect(out()).toContain("a · running 0s ▸");
+		clickLine(doc, "a · running 0s ▸");
+		now.mockReturnValue(5000);
+		a.updateArgs({ code: "a()" });
+		await writeArgs("a");
+		expect(out()).toContain("a() · running 4s ▾");
+		await h.emit("tool_execution_start", { toolCallId: "a" });
+		expect(out()).toContain("running 4s");
+		const b = add("codemode", "b");
+		await writeArgs("b");
+		now.mockReturnValue(8000);
+		await h.emit("message_end", {
+			message: { role: "assistant", stopReason: "aborted", content: [{ type: "toolCall", id: "b" }] },
+		});
+		b.updateResult(failure);
+		const c = add("codemode", "c");
+		await h.emit("tool_execution_start", { toolCallId: "c" });
+		await h.emit("tool_execution_end", { toolCallId: "c", isError: true });
+		c.updateResult(failure);
+		const controller = new AbortController();
+		now.mockReturnValue(9456);
+		controller.abort();
+		Object.assign(h.ctx, { signal: controller.signal });
+		await h.emit("tool_execution_end", { toolCallId: "a", isError: true });
+		const timed = { ...failure, durationMs: 4_000 };
+		a.updateResult(timed);
+		expect(out()).toContain("a() · cancelled · 8s ▾");
+		now.mockReturnValue(30_000);
+		expect(out()).toContain("a() · cancelled · 8s ▾");
+		expect(out()).toContain("b · cancelled · 3s ▸");
+		expect(out()).toContain("c · failed ▸");
+		expect(out()).toContain("×3 · 1 failed");
+		expect(out()).not.toContain("running");
+	} finally {
+		now.mockRestore();
+		if (header && "dispose" in header && typeof header.dispose === "function") header.dispose();
+		await h.emit("session_shutdown");
 	}
 });
 
