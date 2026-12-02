@@ -443,9 +443,6 @@ export class SubagentManager {
 			};
 			if (event.type === "message_update" && event.message.role === "assistant") {
 				view.message = event.message;
-				const delta = event.assistantMessageEvent;
-				const block = "contentIndex" in delta && event.message.content[delta.contentIndex];
-				if (block && block.type === "toolCall" && block.name && block.id) start(block.id);
 				view.revision++;
 			} else if (event.type === "message_end" && event.message.role === "assistant") {
 				if (event.message.stopReason === "aborted") {

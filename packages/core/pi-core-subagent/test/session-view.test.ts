@@ -59,7 +59,7 @@ test("Senja mounts on a child, keeps an open live row through replay, and leaves
 	};
 	const msg = { role: "assistant", content: [tool], stopReason: "toolUse", timestamp: 1 } as any;
 	const state = {
-		starts: new Map([["c1", performance.now() - 8100]]),
+		starts: new Map<string, number>(),
 		cancelled: new Map<string, number | undefined>(),
 		revision: 1,
 		message: msg,
@@ -91,11 +91,13 @@ test("Senja mounts on a child, keeps an open live row through replay, and leaves
 	const view = createSessionView({ ...opts, renderer });
 	try {
 		const lines = view.render(90).map(strip);
-		const y = lines.findIndex((line) => line.includes("Check the child · running 8s ▸"));
+		const y = lines.findIndex((line) => line.includes("Check the child · preparing… ▸"));
 		expect(y).toBeGreaterThan(0);
 		expect(view.handleMouse({ ...click(y), width: 90, x: 6 })).toEqual({ handled: true });
 		msg.content[0].arguments.code += ";";
 		state.revision++;
+		expect(view.render(90).map(strip).join("\n")).toContain("preparing… ▾");
+		state.starts.set("c1", performance.now() - 8100);
 		expect(view.render(90).map(strip).join("\n")).toContain("running 8s ▾");
 		state.message = undefined;
 		state.revision++;

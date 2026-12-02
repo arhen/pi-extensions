@@ -26,6 +26,7 @@ import {
 type ToolRow = Component & {
 	toolName: string;
 	toolCallId: string;
+	executionStarted?: boolean;
 	args?: Record<string, unknown>;
 	isPartial: boolean;
 	expanded: boolean;
@@ -624,9 +625,10 @@ export function createTranscriptView(
 				const [, subject] = describe(tool);
 				const start = tool.isPartial ? starts?.get(tool.toolCallId) : undefined;
 				const error = tool.result?.isError && (cancelled?.has(tool.toolCallId) ? "cancelled" : "failed");
-				const state = error || (!tool.isPartial ? "" : name ? "running" : "preparing…");
+				const running = start !== undefined || tool.executionStarted;
+				const state = error || (!tool.isPartial ? "" : running ? "running" : "preparing…");
 				const duration =
-					state === "cancelled" ? (cancelled?.get(tool.toolCallId) ?? tool.result?.durationMs) : undefined;
+					state === "cancelled" ? (tool.result?.durationMs ?? cancelled?.get(tool.toolCallId)) : undefined;
 				const elapsed = start === undefined ? "" : formatDuration(performance.now() - start);
 				const regions = before.get(tool);
 				const rowWidth = name === "codemode" ? width : Math.max(1, Math.floor(width * 0.6));
@@ -656,7 +658,9 @@ export function createTranscriptView(
 					const icon = theme.fg("muted", open ? "▾" : "▸");
 					const status = suffix.length < available ? theme.fg(state === "failed" ? "error" : "muted", suffix) : "";
 					const label = theme.fg("dim", subject || summary(name));
-					const caption = grouped ? label : !name ? " •" : subject ? `${heading()} ${label}` : heading();
+					const title = () =>
+						state === "preparing…" ? ` ${theme.fg("warning", "•")} ${theme.fg("toolTitle", summary(name))}` : heading();
+					const caption = grouped ? label : !name ? " •" : subject ? `${title()} ${label}` : title();
 					const script = truncateToWidth(caption, Math.max(0, available - visibleWidth(status)), "…");
 					const line = `${script}${status} ${icon}`;
 					call.label.setText(rowWidth <= 1 ? icon : theme.fg("dim", branch) + (active ? shimmer(line, frame) : line));

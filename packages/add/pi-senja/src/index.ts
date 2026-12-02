@@ -393,11 +393,6 @@ export default function (pi: ExtensionAPI) {
 		cancelled.set(id, start === undefined ? undefined : performance.now() - start);
 		starts.delete(id);
 	}
-	pi.on("message_update", ({ assistantMessageEvent: update }, ctx) => {
-		if (ctx.mode !== "tui" || !("contentIndex" in update)) return;
-		const block = update.partial.content[update.contentIndex];
-		if (block?.type === "toolCall" && block.name && block.id) startCall(block.id);
-	});
 	pi.on("message_end", ({ message }, ctx) => {
 		if (ctx.mode !== "tui" || message.role !== "assistant" || message.stopReason !== "aborted") return;
 		for (const block of message.content) {

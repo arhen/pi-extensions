@@ -49,10 +49,10 @@ test("keep headings fixed; open and close each native tool row independently", (
 	const first = tool("codemode", "one()");
 	const second = tool("codemode", "two()");
 	chat.addChild(first);
-	expect(output()).toContain("• Ran codemode one() · running ▸");
+	expect(output()).toContain("• codemode one() · preparing… ▸");
 	chat.addChild(new AssistantMessageComponent());
 	chat.addChild(second);
-	expect(output()).toContain("├─ one() · running ▸");
+	expect(output()).toContain("├─ one() · preparing… ▸");
 	for (const [row, result] of [
 		[first, "FIRST"],
 		[second, "SECOND"],
@@ -61,7 +61,7 @@ test("keep headings fixed; open and close each native tool row independently", (
 	}
 	const bash = tool("bash", "echo demo");
 	chat.addChild(bash);
-	expect(output()).toContain("• Ran bash echo demo · running ▸");
+	expect(output()).toContain("• bash echo demo · preparing… ▸");
 	bash.updateResult({ content: [{ type: "text", text: "line1\nline2\nline3\nline4" }], isError: true });
 	const third = tool("codemode", "three()");
 	third.updateResult({ content: [], isError: false });
@@ -270,7 +270,7 @@ test("elapsed tracks per-call starts independently without motion", () => {
 		const b = new ToolExecutionComponent("bash", "b", { command: "pwd" }, {}, undefined, tui, "/");
 		chat.addChild(a);
 		const out = (width = 120) => doc.render(width).map(plain).join("\n");
-		expect(out()).toContain("bash · running ▸");
+		expect(out()).toContain("bash · preparing… ▸");
 		expect(timer).not.toHaveBeenCalled();
 		a.updateArgs({ command: "sleep 90" });
 		starts.set("a", 123_000);
@@ -279,7 +279,7 @@ test("elapsed tracks per-call starts independently without motion", () => {
 		now.mockReturnValue(213_000);
 		chat.addChild(b);
 		expect(out()).toContain("sleep 90 · running 1m 30s ▸");
-		expect(out()).toContain("pwd · running ▸");
+		expect(out()).toContain("pwd · preparing… ▸");
 		starts.set("b", 212_000);
 		expect(out()).toContain("pwd · running 1s ▸");
 		expect(timer).toHaveBeenCalledTimes(1);
@@ -307,7 +307,7 @@ test("elapsed tracks per-call starts independently without motion", () => {
 	}
 });
 
-test("named calls run while streaming; confirmed aborts keep disclosure and do not count as failures", async () => {
+test("writing arguments does not start the clock; cancellation keeps disclosure and uses Pi’s duration", async () => {
 	initTheme("dark", false);
 	const h = createHarness();
 	await h.emit("session_start", { reason: "resume" });
@@ -338,17 +338,18 @@ test("named calls run while streaming; confirmed aborts keep disclosure and do n
 		chat.removeChild(unknown);
 		const a = add("codemode", "a");
 		await writeArgs("a");
-		expect(out()).toContain("a · running 0s ▸");
-		clickLine(doc, "a · running 0s ▸");
+		expect(out()).toContain("a · preparing… ▸");
+		clickLine(doc, "a · preparing… ▸");
 		now.mockReturnValue(5000);
 		a.updateArgs({ code: "a()" });
 		await writeArgs("a");
-		expect(out()).toContain("a() · running 4s ▾");
+		expect(out()).toContain("a() · preparing… ▾");
 		await h.emit("tool_execution_start", { toolCallId: "a" });
-		expect(out()).toContain("running 4s");
+		expect(out()).toContain("a() · running 0s ▾");
 		const b = add("codemode", "b");
 		await writeArgs("b");
 		now.mockReturnValue(8000);
+		expect(out()).toContain("a() · running 3s ▾");
 		await h.emit("message_end", {
 			message: { role: "assistant", stopReason: "aborted", content: [{ type: "toolCall", id: "b" }] },
 		});
@@ -362,12 +363,12 @@ test("named calls run while streaming; confirmed aborts keep disclosure and do n
 		controller.abort();
 		Object.assign(h.ctx, { signal: controller.signal });
 		await h.emit("tool_execution_end", { toolCallId: "a", isError: true });
-		const timed = { ...failure, durationMs: 4_000 };
+		const timed = { ...failure, durationMs: 3_750 };
 		a.updateResult(timed);
-		expect(out()).toContain("a() · cancelled · 8s ▾");
+		expect(out()).toContain("a() · cancelled · 3s ▾");
 		now.mockReturnValue(30_000);
-		expect(out()).toContain("a() · cancelled · 8s ▾");
-		expect(out()).toContain("b · cancelled · 3s ▸");
+		expect(out()).toContain("a() · cancelled · 3s ▾");
+		expect(out()).toContain("b · cancelled ▸");
 		expect(out()).toContain("c · failed ▸");
 		expect(out()).toContain("×3 · 1 failed");
 		expect(out()).not.toContain("running");
