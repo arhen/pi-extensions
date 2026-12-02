@@ -448,40 +448,13 @@ export function createTranscriptView(
 					.replace(/\t/g, "    ")
 					.split("\n");
 				const lang = summary(token.lang).split(" ")[0] || "code";
-				const framed = width >= 24;
-				const rim = framed ? 2 : 0;
-				const pad = width >= 8 ? 2 : 0;
-				const inner = Math.min(
-					width - 2 * (pad + rim),
-					source.reduce((n, s) => Math.max(n, visibleWidth(s)), Math.max(18, visibleWidth(lang) + 12)),
-				);
-				const matte = (length: number) => {
-					const space = " ".repeat(length);
-					return theme.colors
-						? theme.style(space, { bg: theme.colors.customMessageLabel })
-						: theme.bg("customMessageBg", space);
-				};
-				const edge = matte(rim);
-				const line = (text: string) =>
-					edge +
-					theme.bg(
-						"toolSuccessBg",
-						" ".repeat(pad) + text + " ".repeat(Math.max(0, inner + pad - visibleWidth(text))),
-					) +
-					edge;
-				const cap = matte(inner + 2 * (pad + rim));
-				const dots = framed
-					? [theme.fg("error", "●"), theme.fg("warning", "●"), theme.fg("success", "●")].join(" ")
-					: "";
-				const label = truncateToWidth(lang, inner - visibleWidth(dots), "…");
-				const gap = Math.max(0, Math.floor((inner - visibleWidth(label)) / 2) - visibleWidth(dots));
-				const lines = [line(dots + " ".repeat(gap) + theme.fg("muted", label)), line("")];
-				if (framed) lines.unshift(cap);
+				const inset = width >= 8 ? " " : "";
+				const gutter = width >= 4 ? theme.fg("borderMuted", "▏") + " " : "";
+				const inner = width - inset.length - visibleWidth(gutter);
+				const lines = [inset + theme.fg("customMessageLabel", truncateToWidth(lang, width - inset.length, "…"))];
 				for (const logical of source) {
-					for (const row of wrapTextWithAnsi(logical, inner)) lines.push(line(theme.fg("text", row)));
+					for (const row of wrapTextWithAnsi(logical, inner)) lines.push(inset + gutter + theme.fg("text", row));
 				}
-				lines.push(line(""));
-				if (framed) lines.push(cap);
 				if (rest[0] && rest[0] !== "space") lines.push("");
 				return lines;
 			},

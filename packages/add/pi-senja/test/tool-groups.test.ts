@@ -569,7 +569,7 @@ test("thinking travels with the following call, not the history count or its dis
 	expect(out()).toMatch(/read file ▸[\s\S]*Provider warning: prefix_mismatch[\s\S]*read file ▸/);
 });
 
-test("fenced replies show a plain shaded panel without changing inline code or the stored message", () => {
+test("fenced replies show a compact unshaded gutter without changing inline code or the stored message", () => {
 	initTheme("dark", false);
 	const h = createHarness();
 	const doc = new Container();
@@ -596,19 +596,22 @@ test("fenced replies show a plain shaded panel without changing inline code or t
 	const lines = rows.map(plain);
 	expect(lines.join("\n")).not.toContain("```");
 	expect(lines.find((line) => line.includes("Before"))).toBe(native.find((line) => line.includes("Before")));
-	expect(lines.some((line) => /● ● ●\s+sh/.test(line))).toBe(true);
+	expect(lines.join("\n")).not.toContain("●");
 	expect(
 		lines.find((line) => line.includes("npm"))!.indexOf("npm") -
 			lines.find((line) => line.includes("/demo"))!.indexOf("cd"),
 	).toBe(2);
 	expect(lines.join("")).toContain("cd /demo &&");
 	expect(lines.every((line) => visibleWidth(line) <= 34)).toBe(true);
-	const start = lines.findIndex((line) => line.includes("● ● ●"));
-	const last = lines.findIndex((line) => line.trim() === "After");
-	expect(rows.slice(start, last - 1).every((line) => line.includes("\x1b[48;5;8m"))).toBe(true);
-	const wide = doc.render(130).find((line) => plain(line).includes("● ● ●"))!;
-	expect(visibleWidth(wide.trimEnd())).toBeLessThan(90);
-	expect(doc.render(14).map(plain).join("")).not.toContain("● ● ●");
+	const start = lines.findIndex((line) => line.trim() === "sh");
+	expect(start).toBeGreaterThan(0);
+	expect(lines[start + 1]!.trim()).toBe("▏ cd /demo &&");
+	expect(lines[start + 2]!.trim()).toBe("▏   npm run check");
+	expect(lines[start + 3]!.trim()).toBe("▏");
+	expect(rows.every((line) => !line.includes("\x1b[48;"))).toBe(true);
+	const wide = doc.render(130).map(plain);
+	expect(wide.filter((line) => line.includes("▏"))).toHaveLength(4);
+	expect(lines.filter((line) => line.includes("▏")).length).toBeGreaterThan(4);
 	expect(message.content).toEqual([{ type: "text", text }]);
 	view.dispose();
 	expect(doc.render(34).map(plain)).toEqual(native);
