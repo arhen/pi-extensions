@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert";
-import { fmtDur, MAX_SAMPLES, mean, median, push, tps } from "./index.ts";
+import { EventEmitter } from "node:events";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import install, { fmtDur, MAX_SAMPLES, mean, median, push, tps } from "./index.ts";
 
 // median / mean
 assert.equal(median([]), 0);
@@ -60,5 +62,67 @@ assert.equal(fmtDur(9999), "10,0s");
 assert.equal(fmtDur(10_000), "10s");
 assert.equal(fmtDur(59_400), "59s");
 assert.equal(fmtDur(65_000), "1m 5s");
+
+const hooks = new EventEmitter();
+const events = new EventEmitter();
+const commands = new Map<string, Parameters<ExtensionAPI["registerCommand"]>[1]>();
+let status: string | undefined;
+let notification: string | undefined;
+const ctx = {
+	model: { provider: "openai", id: "gpt-6.2-sol" },
+	ui: {
+		theme: { fg: (_color: string, text: string) => text },
+		setStatus: (_key: string, value: string | undefined) => {
+			status = value;
+		},
+		notify: (text: string) => {
+			notification = text;
+		},
+	},
+};
+install({
+	on: (name: string, handler: (...args: unknown[]) => void) => hooks.on(name, handler),
+	events,
+	registerCommand: (name: string, command: Parameters<ExtensionAPI["registerCommand"]>[1]) =>
+		commands.set(name, command),
+} as unknown as ExtensionAPI);
+const emit = (name: string, data?: unknown) => hooks.emit(name, data, ctx as unknown as ExtensionContext);
+const start = () => emit("turn_start", { timestamp: Date.now() - 1_000 });
+const end = () => emit("message_end", { message: { role: "assistant", usage: { output: 50 } } });
+const sample = () => {
+	start();
+	emit("message_update", { assistantMessageEvent: { type: "text_start" } });
+	end();
+};
+const count = async () => {
+	await commands.get("tps-stats")!.handler("", ctx as unknown as ExtensionCommandContext);
+	return notification;
+};
+
+emit("session_start");
+sample();
+sample();
+assert.match((await count())!, /Samples: 2/);
+assert.match(status!, /ttft/);
+
+events.emit("pi-senja:speed-tier-change", "openai/gpt-6.2-astra");
+assert.match((await count())!, /Samples: 2/);
+emit("thinking_level_select", { previousLevel: "low", level: "low" });
+assert.match((await count())!, /Samples: 2/);
+
+for (const reset of [
+	() => emit("thinking_level_select", { previousLevel: "low", level: "high" }),
+	() => events.emit("pi-senja:speed-tier-change", "openai/gpt-6.2-sol"),
+	() => emit("model_select", { model: { provider: "openai", id: "gpt-6.2-astra" } }),
+]) {
+	start();
+	reset();
+	end();
+	assert.match((await count())!, /no data yet/);
+	assert.match(status!, /t\/s reset/);
+	sample();
+	assert.match((await count())!, /Samples: 1/);
+}
+emit("session_shutdown");
 
 console.log("ok — tps math");

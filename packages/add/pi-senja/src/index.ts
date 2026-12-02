@@ -396,6 +396,12 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	function applySpeedTier(key: string, tier: SpeedTier | null): void {
+		const previous = speedTiers.get(key) ?? null;
+		speedTiers.set(key, tier);
+		if (previous !== tier) pi.events.emit("pi-senja:speed-tier-change", key);
+	}
+
 	async function restoreSpeedTier(ctx: ExtensionContext, retry = false) {
 		const model = ctx.model;
 		const key = speedKey(model);
@@ -405,7 +411,7 @@ export default function (pi: ExtensionAPI) {
 		const saved = readSpeedTier(key);
 		if (!saved) {
 			unverifiedTiers.delete(key);
-			speedTiers.set(key, null);
+			applySpeedTier(key, null);
 			return;
 		}
 		const issue = await getTierIssue(ctx, model, saved);
@@ -414,7 +420,7 @@ export default function (pi: ExtensionAPI) {
 			unverifiedTiers.add(key);
 		} else {
 			unverifiedTiers.delete(key);
-			speedTiers.set(key, issue ? null : saved);
+			applySpeedTier(key, issue ? null : saved);
 		}
 		if (issue && (issue !== "unverified" || !wasUnverified) && ctx.hasUI) {
 			ctx.ui.notify(tierIssueMessage(issue, key, saved), "warning");
@@ -422,7 +428,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	function setSpeedTier(key: string, tier: SpeedTier | null): void {
-		speedTiers.set(key, tier);
+		applySpeedTier(key, tier);
 		unverifiedTiers.delete(key);
 		if (tier) {
 			mkdirSync(speedDir, { recursive: true });
@@ -727,11 +733,10 @@ export default function (pi: ExtensionAPI) {
 				const issue = await getTierIssue(ctx, model, tier);
 				if (issue) {
 					if (speedTiers.get(key) === tier) {
+						applySpeedTier(key, null);
 						if (issue === "unverified") {
 							speedTiers.delete(key);
 							unverifiedTiers.add(key);
-						} else {
-							speedTiers.set(key, null);
 						}
 						requestFooterRender();
 					}

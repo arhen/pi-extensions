@@ -82,6 +82,20 @@ describe("speed tier", () => {
 		expect(footerLine1(h)).not.toContain("fast");
 	});
 
+	test("only a change to the selected speed tier emits a reset event for the model", async () => {
+		const h = openaiHarness();
+		const events: unknown[] = [];
+		h.events.on("pi-senja:speed-tier-change", (key) => events.push(key));
+		await h.emit("session_start");
+		await setTier(h, "fast", "on");
+		await setTier(h, "fast", "on");
+		await setTier(h, "ultrafast", "on");
+		await setTier(h, "fast", "off");
+		await setTier(h, "ultrafast", "off");
+		await setTier(h, "ultrafast", "off");
+		expect(events).toEqual(Array(3).fill("openai/gpt-6.2-sol"));
+	});
+
 	test("injection is gated: other providers, model mismatch, and explicit service_tier are untouched", async () => {
 		const h = openaiHarness();
 		await h.emit("session_start", { reason: "startup" });
