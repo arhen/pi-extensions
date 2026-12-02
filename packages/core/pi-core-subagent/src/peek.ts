@@ -1,10 +1,18 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 const TAIL_BYTES = 64 * 1024;
 const POLL_MS = 700;
 const TAIL_ROWS = 18;
+
+export interface ChildTranscriptState {
+	starts: Map<string, number>;
+	cancelled: Map<string, number | undefined>;
+	message?: AssistantMessage;
+	revision: number;
+}
 
 export interface PeekTask {
 	runId: string;
@@ -13,6 +21,7 @@ export interface PeekTask {
 	status: string;
 	running: boolean;
 	sessionFile?: string;
+	transcript?: ChildTranscriptState;
 	line: string;
 	thinking?: string;
 	startedAt?: number;

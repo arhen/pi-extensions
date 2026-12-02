@@ -30,7 +30,12 @@ type ToolRow = Component & {
 	isPartial: boolean;
 	expanded: boolean;
 	outputPad?: number;
-	result?: { isError: boolean; durationMs?: number; content?: { type: string; text?: string }[] };
+	result?: {
+		isError: boolean;
+		durationMs?: number;
+		details?: { diff?: string };
+		content?: { type: string; text?: string }[];
+	};
 	setExpanded(value: boolean): void;
 };
 
@@ -235,19 +240,23 @@ function indentedDetails(
 				tool.toolName === "codemode" && codeEnd > top ? gutter : Math.max(0, innerPad - (tool.outputPad ?? 1));
 			const resultIndent = " ".repeat(outputGutter);
 			const fills = (["toolPendingBg", "toolSuccessBg", "toolErrorBg"] as const).map((role) => theme.getBgAnsi(role));
+			const diff =
+				tool.toolName === "edit" &&
+				!tool.result?.isError &&
+				!!(tool.result?.details?.diff || Reflect.get(tool, "rendererState")?.callComponent?.preview?.diff);
+			const surface = (text: string) => theme.bg("toolSuccessBg", text.replace(/\x1b\[(?:0?|49)m/g, "$&" + fills[1]));
 			const body = lines.slice(top, displayEnd).map((line, i) => {
 				// Graphics sequences and their reserved rows belong to Pi's image renderer.
 				if (image && (!line.trim() || line.includes("\x1b_G") || line.includes("\x1b]1337;File="))) return guide + line;
 				let content = i === 0 && labelEnd ? sliceByColumn(line, labelEnd, contentWidth) : line;
 				for (const fill of fills) if (fill) content = content.replaceAll(fill, "");
 				const code = top + i < codeEnd;
-				const diff = tool.toolName === "edit" && !tool.result?.isError && /^\s*[+-]?\s*\d+\s/.test(plain(content));
 				if (!code && !diff) return guide + resultIndent + content;
 				const number = numbers.get(top + i);
 				const cell = number && gutter ? ` ${theme.fg("dim", number.padStart(digits))} ` : " ".repeat(gutter);
-				return guide + theme.bg("toolSuccessBg", cell + content);
+				return guide + surface(cell + content);
 			});
-			editorRows = codeEnd - top;
+			editorRows = diff ? body.length : codeEnd - top;
 			padTop = !image && (editorRows || body.length > 1) ? 1 : 0;
 			padBottom = !image && body.length > 1 && editorRows !== body.length ? 1 : 0;
 			if (padBottom) body.push(guide);
@@ -352,6 +361,30 @@ export function installToolGroups(
 	const [header, resources, chat] = document.children;
 	if (!(header instanceof Container && resources instanceof Container && chat instanceof Container)) return;
 
+	const mounted = createTranscriptView(chat, tui, theme, starts, cancelled, () => {
+		const viewport =
+			"getPrimaryScrollView" in tui && typeof tui.getPrimaryScrollView === "function"
+				? tui.getPrimaryScrollView()
+				: undefined;
+		viewport?.scrollTo(viewport.scrollTop, { disableFollow: true });
+	});
+	document.children[2] = mounted.root;
+	return {
+		dispose() {
+			mounted.dispose();
+			if (document.children[2] === mounted.root) document.children[2] = chat;
+		},
+	};
+}
+
+export function createTranscriptView(
+	chat: Container,
+	tui: TUI,
+	theme: Theme,
+	starts?: ReadonlyMap<string, number>,
+	cancelled?: ReadonlyMap<string, number | undefined>,
+	holdScroll?: () => void,
+) {
 	const blockGap = new Spacer(1);
 	const branchGap: Component = {
 		render: (width) => [width >= 8 ? theme.fg("dim", "   │") : ""],
@@ -447,10 +480,7 @@ export function installToolGroups(
 			if (showAll.has(first)) showAll.delete(first);
 			else {
 				showAll.add(first);
-				if ("getPrimaryScrollView" in tui && typeof tui.getPrimaryScrollView === "function") {
-					const viewport = tui.getPrimaryScrollView();
-					viewport?.scrollTo(viewport.scrollTop, { disableFollow: true });
-				}
+				holdScroll?.();
 			}
 			if (motion) {
 				clearTimeout(settle);
@@ -567,7 +597,8 @@ export function installToolGroups(
 					state === "cancelled" ? (cancelled?.get(tool.toolCallId) ?? tool.result?.durationMs) : undefined;
 				const elapsed = start === undefined ? "" : formatDuration(performance.now() - start);
 				const regions = before.get(tool);
-				const branch = grouped && width >= 9 ? (last ? "   └─ " : "   ├─ ") : "";
+				const rowWidth = name === "codemode" ? width : Math.max(1, Math.floor(width * 0.6));
+				const branch = grouped && rowWidth >= 9 ? (last ? "   └─ " : "   ├─ ") : "";
 				const guide = width < 8 ? "" : !grouped ? "   " : last ? "      " : "   │  ";
 				if (regions) {
 					for (const row of regions) {
@@ -581,7 +612,7 @@ export function installToolGroups(
 				const labelKey = `${revision}:${width}:${grouped}:${last}:${open}:${state}:${elapsed}:${duration ?? ""}:${active ? frame : 0}:${subject}`;
 				if (labelKey !== call.labelKey) {
 					call.labelKey = labelKey;
-					const available = width - branch.length - 2;
+					const available = rowWidth - branch.length - 2;
 					let suffix = state ? ` · ${state}` : "";
 					if (duration !== undefined) {
 						const timed = `${suffix} · ${formatDuration(duration)}`;
@@ -596,7 +627,7 @@ export function installToolGroups(
 					const caption = grouped ? label : !name ? " •" : subject ? `${heading()} ${label}` : heading();
 					const script = truncateToWidth(caption, Math.max(0, available - visibleWidth(status)), "…");
 					const line = `${script}${status} ${icon}`;
-					call.label.setText(width <= 1 ? icon : theme.fg("dim", branch) + (active ? shimmer(line, frame) : line));
+					call.label.setText(rowWidth <= 1 ? icon : theme.fg("dim", branch) + (active ? shimmer(line, frame) : line));
 				}
 				rows.push(call.row);
 				if (open) {
@@ -659,8 +690,8 @@ export function installToolGroups(
 		view.children = rows;
 		return render(width);
 	};
-	document.children[2] = view;
 	return {
+		root: view,
 		dispose() {
 			clearInterval(animation);
 			clearTimeout(settle);
@@ -674,7 +705,6 @@ export function installToolGroups(
 					}
 				}
 			}
-			if (document.children[2] === view) document.children[2] = chat;
 		},
 	};
 }

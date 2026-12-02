@@ -31,6 +31,7 @@ import {
 	lastAssistantFailure,
 	updateUsageFromMessage,
 } from "./outcome.ts";
+import type { ChildTranscriptState } from "./peek.ts";
 import { RunWidget } from "./run-widget.ts";
 import {
 	clampResumeThinking,
@@ -40,6 +41,7 @@ import {
 	validateThinking,
 } from "./runtime.ts";
 import type { SubagentParamsShape, TaskInput } from "./schemas.ts";
+import { transcriptRenderer } from "./session-view.ts";
 import {
 	MAX_TASKS,
 	type ParkedMsg,
@@ -106,6 +108,7 @@ interface ResumeInput {
 }
 
 interface ChildEventState {
+	aborted?: () => boolean;
 	pendingFailure?: ReturnType<typeof classifyFailure>;
 	failChildEnd?: (error: Error) => void;
 	childEndResolve?: () => void;
@@ -116,6 +119,7 @@ export class SubagentManager {
 	private settlers = new Map<string, true>();
 	private settleWaiters = new Map<string, Set<(run: RunSnapshot) => void>>();
 	private pendingReplies = new Map<string, PendingReply>();
+	readonly transcripts = new WeakMap<TaskSnapshot, ChildTranscriptState>();
 	private liveChildren = new Map<
 		string,
 		{ abort: () => void; dispose: () => void; steer: (message: string) => void }
@@ -427,6 +431,34 @@ export class SubagentManager {
 		onUpdate: ((partial: any) => void) | undefined,
 		state: ChildEventState,
 	): void {
+		const view = this.transcripts.get(task);
+		if (view) {
+			const start = (id: string) => {
+				if (!view.starts.has(id)) view.starts.set(id, performance.now());
+			};
+			const cancel = (id: string) => {
+				const since = view.starts.get(id);
+				view.cancelled.set(id, since === undefined ? undefined : performance.now() - since);
+				view.starts.delete(id);
+			};
+			if (event.type === "message_update" && event.message.role === "assistant") {
+				view.message = event.message;
+				const delta = event.assistantMessageEvent;
+				const block = "contentIndex" in delta && event.message.content[delta.contentIndex];
+				if (block && block.type === "toolCall" && block.name && block.id) start(block.id);
+				view.revision++;
+			} else if (event.type === "message_end" && event.message.role === "assistant") {
+				if (event.message.stopReason === "aborted") {
+					for (const block of event.message.content) if (block.type === "toolCall") cancel(block.id);
+				}
+				view.message = undefined;
+				view.revision++;
+			} else if (event.type === "tool_execution_start" && !event.parentToolCallId) start(event.toolCallId);
+			else if (event.type === "tool_execution_end" && !event.parentToolCallId) {
+				if (event.isError && state.aborted?.()) cancel(event.toolCallId);
+				else view.starts.delete(event.toolCallId);
+			}
+		}
 		const active =
 			event.type === "message_update" ||
 			event.type === "message_end" ||
@@ -619,8 +651,13 @@ export class SubagentManager {
 			const worktreeNote = wt
 				? ` You work in an isolated git worktree (branch ${wt.branch})${task.stackedOn ? `, stacked on ${task.stackedOn} (its changes are already in your tree)` : ""}. Never run git commands that switch branches, create branches, or move the worktree (git switch/checkout/branch/worktree). The extension commits your changes when you finish. git status/diff are fine for inspecting your own changes. node_modules is a SHARED symlink to the main checkout: never install, upgrade, or delete dependencies (no npm/bun/yarn/pnpm install, no \`rm -rf node_modules\`) — those writes escape your worktree and damage the user's project. If the task truly needs a dependency change, edit the manifest only and say so in your answer.`
 				: "";
-			const subagentInstruction = `You are running as a subagent. Your bash tool already executes in the project working directory — never prefix commands with \`cd\`. Do not call subagent/delegation tools unless the parent explicitly asks. Return a concise final answer. You MAY use ask_parent only when truly blocked on information only the parent has (set urgent: true only when nothing else can proceed while you wait); notify_parent for one-way updates; send_agent_message/poll_agent_messages to coordinate with siblings. Your mailbox address and siblings: ${task.roster ?? "(none)"}. Use the exact task ids (e.g. task_2) as send_agent_message targets. Siblings run independently and may start late or finish early — never block indefinitely on their replies: poll at most 5 times, then proceed with your best judgment. A gated sibling (marked ↳ waits in the graph) may not be running yet; do not wait for it. An unanswered ask_parent times out after 10 minutes — proceed with your best judgment then. When your work is done, call notify_parent ONCE with final: true and your complete concise result — key findings, verdicts, file:line evidence — as your last tool call. Repeat that exact message as your final answer; changing it or doing more tool work keeps a completion follow-up. Progress updates omit final. Identical updates to the leader are deduplicated.${worktreeNote}`;
+			const subagentInstruction = `You are running as a subagent. Your bash tool already executes in the project working directory — never prefix commands with \`cd\`. Do not call subagent/delegation tools unless the parent explicitly asks. Return a concise final answer. You MAY use ask_parent only when truly blocked on information only the parent has and your task instructions do not forbid it (set urgent: true only when nothing else can proceed while you wait); notify_parent for one-way updates; send_agent_message/poll_agent_messages to coordinate with siblings. Your mailbox address and siblings: ${task.roster ?? "(none)"}. Use the exact task ids (e.g. task_2) as send_agent_message targets. Siblings run independently and may start late or finish early — never block indefinitely on their replies: poll at most 5 times, then proceed with your best judgment. A gated sibling (marked ↳ waits in the graph) may not be running yet; do not wait for it. An unanswered ask_parent times out after 10 minutes — proceed with your best judgment then. When your work is done, call notify_parent ONCE with final: true and your complete concise result — key findings, verdicts, file:line evidence — as your last tool call. Repeat that exact message as your final answer; changing it or doing more tool work keeps a completion follow-up. Progress updates omit final. Identical updates to the leader are deduplicated.${worktreeNote}`;
 
+			const renderer = transcriptRenderer(this.pi);
+			if (renderer) {
+				this.transcripts.set(task, { starts: new Map(), cancelled: new Map(), revision: 0 });
+				childState.aborted = () => !!child?.agent.signal?.aborted;
+			}
 			const loader = new DefaultResourceLoader({
 				cwd: childCwd,
 				agentDir: getAgentDir(),
@@ -628,7 +665,7 @@ export class SubagentManager {
 				extensionFactories: await codemodeFactories(),
 				appendSystemPromptOverride: (base) => [
 					...base,
-					[prompt?.trim(), subagentInstruction].filter(Boolean).join("\n\n"),
+					[prompt?.trim(), subagentInstruction, renderer?.codemodeGuide].filter(Boolean).join("\n\n"),
 				],
 			});
 			await loader.reload();

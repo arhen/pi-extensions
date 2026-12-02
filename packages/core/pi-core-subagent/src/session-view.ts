@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
 	AssistantMessageComponent,
 	CustomEditor,
@@ -10,6 +11,7 @@ import {
 	createLsToolDefinition,
 	createReadToolDefinition,
 	createWriteToolDefinition,
+	type ExtensionAPI,
 	getMarkdownTheme,
 	getSelectListTheme,
 	type KeybindingsManager,
@@ -87,59 +89,115 @@ export interface ChildStats {
 	context: number;
 }
 
-/** Child transcript drawn with pi's own message components, so it reads like a normal session. */
-export function transcript(
+interface TranscriptRenderer {
+	mount(
+		chat: Container,
+		tui: TUI,
+		theme: Theme,
+		starts?: ReadonlyMap<string, number>,
+		cancelled?: ReadonlyMap<string, number | undefined>,
+	): { root: Container; dispose(): void };
+	codemodeGuide: string;
+}
+
+export function transcriptRenderer(pi: ExtensionAPI) {
+	let renderer: TranscriptRenderer | undefined;
+	pi.events.emit("pi:transcript-renderer", (provider: TranscriptRenderer) => {
+		if (typeof provider?.mount === "function") renderer = provider;
+	});
+	return renderer;
+}
+
+function transcript(
 	sessionFile: string,
 	tui: TUI,
 	hideThinking: boolean,
-): { root: Container; stats: ChildStats } {
+	theme: Theme,
+	renderer?: TranscriptRenderer,
+	live?: PeekTask["transcript"],
+	codemode?: SessionViewOptions["codemode"],
+) {
 	const root = new Container();
-	let entries: any[] = [];
-	try {
-		entries = parseSessionEntries(readFileSync(sessionFile, "utf8"));
-	} catch {}
-	const cwd = entries[0]?.type === "session" ? entries[0].cwd : process.cwd();
-	const stats: ChildStats = { cwd, input: 0, output: 0, cost: 0, context: 0 };
+	const stats: ChildStats = { cwd: process.cwd(), input: 0, output: 0, cost: 0, context: 0 };
 	const pending = new Map<string, ToolExecutionComponent>();
+	const cancelled = live?.cancelled ?? new Map<string, number | undefined>();
+	const mounted = renderer?.mount(root, tui, theme, live?.starts, cancelled);
 	const md = getMarkdownTheme();
-	for (const entry of entries) {
-		if (entry.type !== "message") continue;
-		const message = entry.message;
-		if (message.role === "user") {
-			const text = userText(message.content);
-			if (!text) continue;
-			root.addChild(new Spacer(1));
-			root.addChild(new UserMessageComponent(text, md));
-		} else if (message.role === "assistant") {
-			const usage = message.usage;
-			if (usage) {
-				stats.input += usage.input ?? 0;
-				stats.output += usage.output ?? 0;
-				stats.cost += usage.cost?.total ?? 0;
-				stats.context = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
-			}
-			stats.provider = message.provider ?? stats.provider;
-			stats.model = message.model ?? stats.model;
-			root.addChild(new AssistantMessageComponent(message, hideThinking, md));
-			for (const block of message.content ?? []) {
-				if (block.type !== "toolCall") continue;
-				const tool = new ToolExecutionComponent(
-					block.name,
-					block.id,
-					block.arguments,
-					{},
-					BUILTIN_TOOLS[block.name]?.(cwd),
-					tui,
-					cwd,
-				);
-				root.addChild(tool);
+	let cursor = 0;
+	let savedRows = 0;
+	let streaming: AssistantMessageComponent | undefined;
+	const appendAssistant = (message: AssistantMessage, partial: boolean) => {
+		const assistant = streaming ?? new AssistantMessageComponent(undefined, hideThinking, md);
+		assistant.updateContent(message, partial);
+		streaming = partial ? assistant : undefined;
+		root.addChild(assistant);
+		for (const block of message.content) {
+			if (block.type !== "toolCall") continue;
+			let tool = pending.get(block.id);
+			if (!tool || Reflect.get(tool, "toolName") !== block.name) {
+				const definition = block.name === "codemode" ? codemode : BUILTIN_TOOLS[block.name]?.(stats.cwd);
+				tool = new ToolExecutionComponent(block.name, block.id, block.arguments, {}, definition, tui, stats.cwd);
 				pending.set(block.id, tool);
+			} else tool.updateArgs(block.arguments);
+			root.addChild(tool);
+			if (!partial && (message.stopReason === "aborted" || message.stopReason === "error")) {
+				if (message.stopReason === "aborted" && !cancelled.has(block.id)) cancelled.set(block.id, undefined);
+				tool.updateResult({
+					content: [{ type: "text", text: message.errorMessage || message.stopReason }],
+					isError: true,
+				});
+				pending.delete(block.id);
 			}
-		} else if (message.role === "toolResult") {
-			pending.get(message.toolCallId)?.updateResult(message);
 		}
-	}
-	return { root, stats };
+	};
+	const stream = () => {
+		root.children.length = savedRows;
+		if (live?.message) appendAssistant(live.message, true);
+	};
+	const refresh = () => {
+		let entries: any[];
+		try {
+			entries = parseSessionEntries(readFileSync(sessionFile, "utf8"));
+		} catch {
+			return;
+		}
+		if (entries[0]?.type === "session") stats.cwd = entries[0].cwd;
+		root.children.length = savedRows;
+		for (; cursor < entries.length; cursor++) {
+			const entry = entries[cursor];
+			if (entry.type !== "message") continue;
+			const message = entry.message;
+			if (message.role === "user") {
+				const text = userText(message.content);
+				if (!text) continue;
+				root.addChild(new Spacer(1));
+				root.addChild(new UserMessageComponent(text, md));
+			} else if (message.role === "assistant") {
+				const usage = message.usage;
+				if (usage) {
+					stats.input += usage.input ?? 0;
+					stats.output += usage.output ?? 0;
+					stats.cost += usage.cost?.total ?? 0;
+					stats.context = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+				}
+				stats.provider = message.provider ?? stats.provider;
+				stats.model = message.model ?? stats.model;
+				appendAssistant(message, false);
+			} else if (message.role === "toolResult") {
+				pending.get(message.toolCallId)?.updateResult(message);
+				pending.delete(message.toolCallId);
+			}
+		}
+		savedRows = root.children.length;
+	};
+	return {
+		root: mounted?.root ?? root,
+		stats,
+		refresh,
+		stream,
+		dispose: mounted?.dispose,
+		live: () => pending.size > 0,
+	};
 }
 
 /** pi's editor with the subagent's working state in its top border, like the leader's. */
@@ -159,6 +217,8 @@ export interface SessionViewOptions {
 	keybindings: KeybindingsManager;
 	getTasks: () => PeekTask[];
 	startTask: TaskRef;
+	renderer?: TranscriptRenderer;
+	codemode?: ConstructorParameters<typeof ToolExecutionComponent>[4];
 	leaderBusy: () => boolean;
 	hideThinking: boolean;
 	contextWindow: (provider: string | undefined, model: string | undefined) => number | undefined;
@@ -178,7 +238,13 @@ export function createSessionView(opts: SessionViewOptions) {
 	let fromBottom = 0;
 	let viewport = 10;
 	let hideThinking = opts.hideThinking;
-	let cache: { key: string; lines: string[]; stats: ChildStats; root: Container } | undefined;
+	let cache:
+		| (ReturnType<typeof transcript> & { file: string; size: number; width: number; seq?: number; lines: string[] })
+		| undefined;
+	const reset = () => {
+		cache?.dispose?.();
+		cache = undefined;
+	};
 	let layout: { width: number; head: number; pad: number; start: number; end: number } | undefined;
 	let notice: { text: string; until: number } | undefined;
 	const timer = setInterval(() => tui.requestRender(), POLL_MS / 7);
@@ -205,7 +271,7 @@ export function createSessionView(opts: SessionViewOptions) {
 	};
 	editor.onAction("app.thinking.toggle", () => {
 		hideThinking = !hideThinking;
-		cache = undefined;
+		reset();
 		tui.requestRender();
 	});
 	editor.onSubmit = (value) => {
@@ -224,20 +290,36 @@ export function createSessionView(opts: SessionViewOptions) {
 		try {
 			size = statSync(task.sessionFile).size;
 		} catch {}
-		const key = `${task.sessionFile}:${size}:${width}:${hideThinking}`;
-		if (cache?.key === key) return cache;
-		const previous = cache?.key.startsWith(`${task.sessionFile}:`) ? cache.lines.length : undefined;
-		const { root, stats } = transcript(task.sessionFile, tui, hideThinking);
-		const lines = root.render(width);
-		// Hold the reading position while new output lands below it.
-		if (fromBottom > 0 && previous !== undefined) fromBottom += Math.max(0, lines.length - previous);
-		cache = { key, lines, stats, root };
+		if (cache?.file !== task.sessionFile || size < cache.size) {
+			reset();
+			cache = {
+				...transcript(task.sessionFile, tui, hideThinking, theme, opts.renderer, task.transcript, opts.codemode),
+				file: task.sessionFile,
+				size: -1,
+				width: -1,
+				lines: [],
+			};
+		}
+		const changed = cache.size !== size;
+		const seq = task.transcript?.revision;
+		const streamed = seq !== cache.seq;
+		if (changed) cache.refresh();
+		if (streamed || changed) cache.stream();
+		cache.seq = seq;
+		if (changed || streamed || cache.width !== width || (opts.renderer && cache.live())) {
+			const previous = cache.lines.length;
+			cache.lines = cache.root.render(width);
+			if (fromBottom > 0 && previous) fromBottom += Math.max(0, cache.lines.length - previous);
+			cache.size = size;
+			cache.width = width;
+		}
 		return cache;
 	};
 	const switchTask = (step: number) => {
 		const { tasks, index } = current();
 		if (tasks.length === 0) return;
 		const next = tasks[(Math.max(0, index) + step + tasks.length) % tasks.length]!;
+		reset();
 		target = { runId: next.runId, taskId: next.taskId };
 		fromBottom = 0;
 	};
@@ -375,10 +457,14 @@ export function createSessionView(opts: SessionViewOptions) {
 			return { handled: true };
 		},
 		invalidate(): void {
-			cache = undefined;
+			if (cache) {
+				cache.root.invalidate();
+				cache.width = -1;
+			}
 			editor.invalidate();
 		},
 		dispose(): void {
+			reset();
 			clearInterval(timer);
 		},
 	};

@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, setKeybindings, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
+import { createHarness } from "../../../add/pi-senja/test/harness.ts";
 import { SubagentsWidget } from "../src/format.ts";
 import type { PeekTask } from "../src/peek.ts";
-import { createSessionView } from "../src/session-view.ts";
+import { createSessionView, transcriptRenderer } from "../src/session-view.ts";
 import type { RunSnapshot, TaskRef, TaskSnapshot } from "../src/types.ts";
 
 initTheme();
@@ -40,6 +41,97 @@ const task = (id: string, status: TaskSnapshot["status"] = "running"): TaskSnaps
 	}) as TaskSnapshot;
 const run = (tasks: TaskSnapshot[]) => [{ id: "r", status: "running", tasks } as unknown as RunSnapshot];
 const click = (y: number) => ({ type: "click", button: "left", y }) as any;
+
+test("Senja mounts on a child, keeps an open live row through replay, and leaves native fallback intact", async () => {
+	const h = createHarness();
+	const dir = mkdtempSync(join(tmpdir(), "senja-child-"));
+	dirs.push(dir);
+	const file = join(dir, "child.jsonl");
+	writeFileSync(
+		file,
+		JSON.stringify({ type: "session", version: 3, id: "s", timestamp: new Date().toISOString(), cwd: dir }) + "\n",
+	);
+	const tool = {
+		type: "toolCall",
+		id: "c1",
+		name: "codemode",
+		arguments: { code: "// @title: Check the child\ntext(1)" },
+	};
+	const msg = { role: "assistant", content: [tool], stopReason: "toolUse", timestamp: 1 } as any;
+	const state = {
+		starts: new Map([["c1", performance.now() - 8100]]),
+		cancelled: new Map<string, number | undefined>(),
+		revision: 1,
+		message: msg,
+	};
+	const task: PeekTask = {
+		runId: "r",
+		taskId: "t",
+		sessionFile: file,
+		agent: "worker",
+		running: true,
+		status: "running",
+		line: "",
+		transcript: state,
+	};
+	const opts = {
+		tui: { terminal: { rows: 30, columns: 90 }, requestRender() {} } as any,
+		theme: h.ctx.ui.theme,
+		keybindings: keybindings as any,
+		startTask: task,
+		getTasks: () => [task],
+		leaderBusy: () => false,
+		hideThinking: false,
+		contextWindow: () => undefined,
+		send: () => "",
+		close() {},
+	};
+	const renderer = transcriptRenderer(h.api);
+	expect(renderer?.codemodeGuide).toContain("// @title:");
+	const view = createSessionView({ ...opts, renderer });
+	try {
+		const lines = view.render(90).map(strip);
+		const y = lines.findIndex((line) => line.includes("Check the child · running 8s ▸"));
+		expect(y).toBeGreaterThan(0);
+		expect(view.handleMouse({ ...click(y), width: 90, x: 6 })).toEqual({ handled: true });
+		msg.content[0].arguments.code += ";";
+		state.revision++;
+		expect(view.render(90).map(strip).join("\n")).toContain("running 8s ▾");
+		state.message = undefined;
+		state.revision++;
+		state.starts.delete("c1");
+		state.cancelled.set("c1", 8500);
+		for (const [i, message] of [
+			msg,
+			{ role: "toolResult", toolCallId: "c1", content: [{ type: "text", text: "Stopped" }], isError: true },
+		].entries()) {
+			appendFileSync(
+				file,
+				JSON.stringify({
+					type: "message",
+					id: String(i),
+					parentId: null,
+					timestamp: new Date().toISOString(),
+					message,
+				}) + "\n",
+			);
+		}
+		const done = view.render(90).map(strip).join("\n");
+		expect(done).toContain("Check the child · cancelled · 8s ▾");
+		expect(done).toContain("Stopped");
+		expect(done).not.toContain("failed ▾");
+	} finally {
+		view.dispose();
+	}
+	await h.toggle();
+	expect(transcriptRenderer(h.api)).toBeUndefined();
+	const fallback = createSessionView(opts);
+	try {
+		expect(fallback.render(90).map(strip).join("\n")).not.toContain("Check the child · cancelled");
+	} finally {
+		fallback.dispose();
+	}
+});
 
 test("widget rows are click targets: header collapses, task opens, +N more shows all", () => {
 	const tasks = ["a", "b", "c", "d", "e", "f"].map((id) => task(id));

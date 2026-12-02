@@ -21,7 +21,7 @@ import type { ExtensionAPI, ExtensionContext, Theme, ThemeColor } from "@earendi
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
-import { formatDuration, installToolGroups } from "./tool-groups.ts";
+import { createTranscriptView, formatDuration, installToolGroups } from "./tool-groups.ts";
 
 // ── Visual primitives ────────────────────────────────────────────────────────
 
@@ -420,10 +420,13 @@ export default function (pi: ExtensionAPI) {
 	const speedTiers = new Map<string, SpeedTier | null>();
 	const unverifiedTiers = new Set<string>();
 
+	const guide =
+		"Start each codemode script with a // @title: comment describing its planned action in a short verb phrase (e.g. // @title: Find the goal notice renderer). If using // @options:, put the title on the next line.";
+	const unsubscribeTranscript = pi.events.on("pi:transcript-renderer", (accept) => {
+		if (enabled && typeof accept === "function") accept({ mount: createTranscriptView, codemodeGuide: guide });
+	});
 	pi.on("before_agent_start", (event, ctx) => {
 		if (!enabled || ctx.mode !== "tui" || !event.systemPromptOptions?.selectedTools.includes("codemode")) return;
-		const guide =
-			"Start each codemode script with a // @title: comment describing its planned action in a short verb phrase (e.g. // @title: Find the goal notice renderer). If using // @options:, put the title on the next line.";
 		const { promptGuidelines } = event.systemPromptOptions;
 		if (!promptGuidelines.includes(guide)) promptGuidelines.push(guide);
 	});
@@ -851,6 +854,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", () => {
 		starts.clear();
 		cancelled.clear();
+		unsubscribeTranscript();
 		unsubscribeMode();
 		modeWorkingMessage = undefined;
 		clearWorkingTimers();

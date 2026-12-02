@@ -4,7 +4,9 @@ import {
 	AssistantMessageComponent,
 	CustomMessageComponent,
 	createCodemodeExtension,
+	createEditToolDefinition,
 	createReadToolDefinition,
+	createWriteToolDefinition,
 	initTheme,
 	type Theme,
 	ToolExecutionComponent,
@@ -287,7 +289,7 @@ test("elapsed tracks per-call starts independently without motion", () => {
 				.split("\n")
 				.filter((line) => line.includes("▸"));
 			expect(rows).toHaveLength(2);
-			expect(rows.every((line) => visibleWidth(line.trimEnd()) <= width)).toBe(true);
+			expect(rows.every((line) => visibleWidth(line.trimEnd()) <= Math.floor(width * 0.6))).toBe(true);
 		}
 		a.updateResult({ content: [], isError: false });
 		expect(out()).not.toContain("1m 30s");
@@ -688,9 +690,34 @@ test("native tool fills disappear from results and image captions, not source an
 	const tools = [
 		add("read", "Read image file [image/png]"),
 		add("bash", "command failed", true),
-		add("edit", "+1 changed"),
 		add("codemode", "let n = 1;\n\nnested output"),
 	];
+	const diff = ["    ...", " 81 ", "+82 " + "wrapped ".repeat(20), "+83 ", " 84 context", "    ..."].join("\n");
+	const result = { isError: false, content: [], details: { diff } };
+	const edit = new ToolExecutionComponent(
+		"edit",
+		"native",
+		{ path: "demo" },
+		{},
+		createEditToolDefinition("/"),
+		tui,
+		"/",
+	);
+	edit.updateResult(result);
+	const write = new ToolExecutionComponent(
+		"write",
+		"write",
+		{ path: "demo.ts", content: "const first = 1;\n\n// " + "wrap ".repeat(30) + "tail" },
+		{},
+		createWriteToolDefinition("/"),
+		tui,
+		"/",
+	);
+	write.updateResult({ content: [], isError: false });
+	for (const tool of [edit, write]) {
+		chat.addChild(tool);
+		tools.push(tool);
+	}
 	tools[0]!.updateResult({ content: [{ type: "image", mimeType: "image/png" }], isError: false });
 	installToolGroups(tui, theme);
 	doc.render(72);
@@ -703,8 +730,18 @@ test("native tool fills disappear from results and image captions, not source an
 			expect(row(needle)).not.toContain(theme.getBgAnsi(role));
 		}
 	}
-	expect(row("+1 changed")).toContain(theme.getBgAnsi("toolSuccessBg"));
+	const start = lines.findIndex((line) => plain(line).trim() === "...");
+	const last = lines.map((line) => plain(line).trim()).lastIndexOf("...");
+	expect(start).toBeGreaterThan(0);
+	expect(last - start).toBeGreaterThan(6);
+	for (const line of lines.slice(start - 1, last + 2)) expect(line).toContain(theme.getBgAnsi("toolSuccessBg"));
 	expect(row("1  let n")).toContain(theme.getBgAnsi("toolSuccessBg"));
+	const writeStart = lines.indexOf(row("const first"));
+	const writeEnd = lines.indexOf(row("tail"));
+	expect(writeEnd - writeStart).toBeGreaterThan(2);
+	for (const line of lines.slice(writeStart - 1, writeEnd + 2)) {
+		expect(line).toContain(theme.getBgAnsi("toolSuccessBg"));
+	}
 });
 
 test("image reads keep native graphics rows or the text fallback, independent of line numbering", () => {

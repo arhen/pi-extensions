@@ -1,4 +1,9 @@
-import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import {
+	createCodemodeExtension,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { Key, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
 import {
@@ -27,7 +32,7 @@ import {
 	SubagentParams,
 	type SubagentParamsShape,
 } from "./schemas.ts";
-import { createSessionView } from "./session-view.ts";
+import { createSessionView, transcriptRenderer } from "./session-view.ts";
 import { type ModelCatalog, type RunDetails, type RunSnapshot, type TaskRef, TERMINAL } from "./types.ts";
 import { cleanupMerged, ownerAlive, reapDeadWorktrees, repoRoot, sweepStale } from "./worktree.ts";
 
@@ -70,6 +75,7 @@ export default function (pi: ExtensionAPI) {
 				status: task.status,
 				running: !TERMINAL.includes(task.status),
 				sessionFile: task.sessionFile,
+				transcript: manager.transcripts.get(task),
 				line: taskLine(task),
 				thinking: task.thinking,
 				startedAt: task.startedAt,
@@ -78,12 +84,24 @@ export default function (pi: ExtensionAPI) {
 	// Never ctx.switchSession(): it aborts the leader's turn and its session_shutdown kills every child.
 	const openSession = async (ctx: ExtensionContext, startTask: TaskRef) => {
 		if (ctx.mode !== "tui") return;
+		const renderer = transcriptRenderer(pi);
+		let codemode: AnyToolDefinition | undefined;
+		if (renderer) {
+			await createCodemodeExtension()({
+				...pi,
+				registerTool: (tool) => {
+					codemode = tool as AnyToolDefinition;
+				},
+			});
+		}
 		await ctx.ui.custom<void>(
 			(tui, theme, keybindings, done) =>
 				createSessionView({
 					tui,
 					theme,
 					keybindings,
+					renderer,
+					codemode,
 					getTasks,
 					contextWindow: (provider, model) =>
 						provider && model ? ctx.modelRegistry.find(provider, model)?.contextWindow : undefined,
