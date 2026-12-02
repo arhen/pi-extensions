@@ -721,6 +721,9 @@ test("native tool fills disappear from results and image captions, not source an
 	tools[0]!.updateResult({ content: [{ type: "image", mimeType: "image/png" }], isError: false });
 	installToolGroups(tui, theme);
 	doc.render(72);
+	const headings = doc.render(72).map(plain).join("\n");
+	expect(headings).toContain("• Edit demo ▸");
+	expect(headings).toContain("• Write demo.ts ▸");
 	for (const tool of tools) tool.setExpanded(true);
 	const lines = doc.render(72);
 	const row = (needle: string) => lines.find((line) => plain(line).includes(needle))!;

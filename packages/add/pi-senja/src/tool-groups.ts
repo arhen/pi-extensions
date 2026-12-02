@@ -544,7 +544,7 @@ export function createTranscriptView(
 				const settled = interrupted ? "muted" : "success";
 				const role = failed ? "error" : run.some((tool) => tool.isPartial) ? "warning" : settled;
 				const dot = theme.fg(role, "•");
-				const action = theme.bold(theme.fg("customMessageLabel", verb || summary(name)));
+				const action = theme.bold(theme.fg("customMessageLabel", verb || (name === "edit" ? "Edit" : "Write")));
 				return ` ${dot} ${action}${verb ? ` ${theme.fg("toolTitle", summary(name))}` : ""}`;
 			};
 			rows.push(blockGap);
