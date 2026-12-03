@@ -11,11 +11,11 @@ Requires the [pi coding agent](https://github.com/earendil-works/pi) — install
 pi install npm:@arhen/pi-core-tps-stats
 ```
 
-Live token-per-second stats for active model. Status bar shows median effective t/s + median TTFT; `/tps-stats` shows full stats (samples, avg/median/min/max, TTFT). Stats reset on model change.
+The status bar shows median effective t/s and median TTFT. Use `/tps-stats` for the sample count, average, median, minimum, maximum, and TTFT. Changing the model, reasoning effort, or Senja's selected speed tier resets the samples.
 
 - Status-bar speed is colour-banded: `≤40` red, `≤80` warning, `<100` default text, `≥100` success
 - The ring buffer keeps the last 200 samples, and the bars report over that window
-- A model change flashes `t/s reset <provider>/<id>` for 2 s
+- A model, effort, or speed tier change flashes `t/s reset <provider>/<id>` for 2 s
 - Before any sample exists: `t/s Stats: no data yet. Send a prompt first.`
 
 **One rate, deliberately.** Effective t/s is all output tokens (thinking + text + tool-call arguments) divided by assistant-response time from turn start to message end. Queue, prefill, and TTFT are included; tool execution is excluded. It reads lower than provider marketing numbers because it is rate you actually wait for.
