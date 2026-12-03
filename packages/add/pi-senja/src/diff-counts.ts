@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { type ExtensionAPI, generateDiffString } from "@earendil-works/pi-coding-agent";
 
 export function countDiff(diff: string) {
-	return { added: diff.match(/^\+/gm)?.length ?? 0, removed: diff.match(/^-/gm)?.length ?? 0 };
+	return { added: diff.match(/(?:^|\n)\+/g)?.length ?? 0, removed: diff.match(/(?:^|\n)-/g)?.length ?? 0 };
 }
 
 const lines = (s: string) => (s.match(/\n/g)?.length ?? 0) + Number(!!s && !s.endsWith("\n"));

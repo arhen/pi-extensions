@@ -15,6 +15,7 @@ import {
 	ToolExecutionComponent,
 } from "@earendil-works/pi-coding-agent";
 import { Container, getCapabilities, setCapabilities, Text, type TUI, visibleWidth } from "@earendil-works/pi-tui";
+import { countDiff } from "../src/diff-counts.ts";
 import { installToolGroups } from "../src/tool-groups.ts";
 import { createHarness, plain } from "./harness.ts";
 
@@ -117,7 +118,7 @@ test("keep headings fixed; open and close each native tool row independently", (
 		expect(narrow.filter((line) => line.includes("▸"))).toHaveLength(6);
 		expect(narrow.every((line) => visibleWidth(line) <= width)).toBe(true);
 		const summaries = narrow.filter((line) => line.trimEnd().endsWith("▸"));
-		expect(summaries.every((line) => visibleWidth(line.trimEnd()) <= width)).toBe(true);
+		expect(summaries.every((line) => visibleWidth(line.trimEnd()) <= Math.floor(width * 0.6))).toBe(true);
 		expect(narrow.at(-1)?.trimEnd()).toMatch(/…(?: · running)? ▸$/);
 	}
 	groups.dispose();
@@ -152,6 +153,41 @@ test("codemode rows use the declared plan, not title-like text inside a script",
 	clickLine(doc, "Inspect checks ▸");
 	expect(out()).toContain("text(1);");
 	expect(out()).not.toContain("text(2);");
+});
+
+test("streaming codemode titles can change the cap without clipping expanded code", () => {
+	initTheme("dark", false);
+	const doc = new Container();
+	const chat = new Container();
+	doc.children = [new Container(), new Container(), chat];
+	const tui = { children: [doc], requestRender() {} } as unknown as TUI;
+	const groups = installToolGroups(tui, createHarness().ctx.ui.theme)!;
+	let code = "inspect(" + "界".repeat(32) + ");";
+	const renderer = { renderCall: () => new Text(`codemode\n${code}`, 0, 0) };
+	const call = new ToolExecutionComponent("codemode", "id", { code }, {}, renderer, tui, "/");
+	chat.addChild(call);
+	const screen = (w: number) => doc.render(w).map(plain);
+	const row = (w: number) =>
+		screen(w)
+			.find((s) => /[▸▾]\s*$/.test(s))!
+			.trimEnd();
+	try {
+		for (const w of [1, 2, 3, 7, 13, 47, 79, 100]) {
+			expect(visibleWidth(row(w))).toBeLessThanOrEqual(Math.max(1, Math.floor(w * 0.6)));
+		}
+		call.setExpanded(true);
+		expect(screen(100).some((s) => s.includes(code))).toBe(true);
+		const plan = "Inspect the saved transcript and compare the complete rendered rows";
+		code = `// @options: {}\n// @title: ${plan}\ntext(1)`;
+		call.updateArgs({ code });
+		expect(row(100)).toContain(plan);
+		expect(row(100)).toEndWith("▾");
+		code = "// @title:  \n" + "界".repeat(80);
+		call.updateArgs({ code });
+		expect(visibleWidth(row(100))).toBeLessThanOrEqual(60);
+	} finally {
+		groups.dispose();
+	}
 });
 
 test("unchanged labels skip formatting; argument edits and theme invalidation refresh them", () => {
@@ -797,6 +833,10 @@ test("native tool fills disappear from results and image captions, not source an
 	for (const line of lines.slice(writeStart - 1, writeEnd + 2)) {
 		expect(line).toContain(theme.getBgAnsi("toolSuccessBg"));
 	}
+});
+
+test("diff counts only signs at the start of LF-delimited diff records", () => {
+	expect(countDiff("-1 before\r-literal\n+1 after\u2028+literal\u2029-literal")).toEqual({ added: 1, removed: 1 });
 });
 
 test("write counts compare against the prior file and stay after each grouped path", async () => {

@@ -92,7 +92,7 @@ function createShimmer(theme: Theme) {
 	};
 }
 
-function describe(tool: ToolRow): [string, string] {
+function describe(tool: ToolRow): [verb: string, subject: string, hasTitle?: boolean] {
 	const a = tool.args ?? {};
 	switch (tool.toolName) {
 		case "read": {
@@ -119,7 +119,8 @@ function describe(tool: ToolRow): [string, string] {
 				typeof code === "string"
 					? /^(?:\/\/ @options:[^\n]*\n)?\/\/ @title:[ \t]*([^\r\n]+)/.exec(code.slice(0, 2048))
 					: undefined;
-			return ["Ran", summary(title?.[1]) || summary(code)];
+			const plan = summary(title?.[1]);
+			return ["Ran", plan || summary(code), !!plan];
 		}
 		default:
 			return ["Called", summary(a.path ?? a.query)];
@@ -625,7 +626,7 @@ export function createTranscriptView(
 				if (tool.toolName === "read" ? !tool.expanded : tool.expanded) previews.delete(tool);
 				const open = tool.expanded || previews.has(tool);
 				const last = i === run.length - 1;
-				const [, subject] = describe(tool);
+				const [, subject, hasTitle] = describe(tool);
 				const start = tool.isPartial ? starts?.get(tool.toolCallId) : undefined;
 				const error = tool.result?.isError && (cancelled?.has(tool.toolCallId) ? "cancelled" : "failed");
 				const running = start !== undefined || tool.executionStarted;
@@ -634,7 +635,7 @@ export function createTranscriptView(
 					state === "cancelled" ? (tool.result?.durationMs ?? cancelled?.get(tool.toolCallId)) : undefined;
 				const elapsed = start === undefined ? "" : formatDuration(performance.now() - start);
 				const regions = before.get(tool);
-				const rowWidth = name === "codemode" ? width : Math.max(1, Math.floor(width * 0.6));
+				const rowWidth = hasTitle ? width : Math.max(1, Math.floor(width * 0.6));
 				const branch = grouped && rowWidth >= 9 ? (last ? "   └─ " : "   ├─ ") : "";
 				const guide = width < 8 ? "" : !grouped ? "   " : last ? "      " : "   │  ";
 				if (regions) {
@@ -652,7 +653,7 @@ export function createTranscriptView(
 					counts = editCounts.get(result) ?? countDiff(result.details.diff);
 					editCounts.set(result, counts);
 				}
-				const labelKey = `${counts?.added}:${counts?.removed}:${revision}:${width}:${grouped}:${last}:${open}:${state}:${elapsed}:${duration ?? ""}:${active ? frame : 0}:${subject}`;
+				const labelKey = `${counts?.added}:${counts?.removed}:${revision}:${rowWidth}:${grouped}:${last}:${open}:${state}:${elapsed}:${duration ?? ""}:${active ? frame : 0}:${subject}`;
 				if (labelKey !== call.labelKey) {
 					call.labelKey = labelKey;
 					const available = rowWidth - branch.length - 2;
