@@ -495,7 +495,8 @@ export function createTranscriptView(
 		}
 		return onlyThoughts ? thoughts : undefined;
 	}
-	const motion = !process.env.REDUCE_MOTION && !process.env.NO_COLOR;
+	const color = !process.env.NO_COLOR;
+	const motion = !process.env.REDUCE_MOTION && color;
 	const shimmer = createShimmer(theme);
 	let frame = 0;
 	let animation: ReturnType<typeof setInterval> | undefined;
@@ -657,7 +658,7 @@ export function createTranscriptView(
 				if (labelKey !== call.labelKey) {
 					call.labelKey = labelKey;
 					const available = rowWidth - branch.length - 2;
-					let suffix = state ? ` · ${state}` : "";
+					let suffix = state && !(state === "failed" && color) ? ` · ${state}` : "";
 					if (duration !== undefined) {
 						const timed = `${suffix} · ${formatDuration(duration)}`;
 						if (timed.length < available) suffix = timed;
@@ -682,7 +683,12 @@ export function createTranscriptView(
 					const tail = stats && visibleWidth(stats) + (grouped ? 1 : 9) <= available ? stats : status;
 					const script = truncateToWidth(caption, Math.max(0, available - visibleWidth(tail)), "…");
 					const line = `${script}${tail} ${icon}`;
-					call.label.setText(rowWidth <= 1 ? icon : theme.fg("dim", branch) + (active ? shimmer(line, frame) : line));
+					const row = rowWidth <= 1 ? icon : theme.fg("dim", branch) + (active ? shimmer(line, frame) : line);
+					call.label.setText(
+						state === "failed" && !open && color
+							? theme.fg("error", `\x1b[2m${stripTerminalSequences(row)}\x1b[22m`)
+							: row,
+					);
 				}
 				rows.push(call.row);
 				if (open) {

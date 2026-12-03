@@ -77,7 +77,7 @@ test("keep headings fixed; open and close each native tool row independently", (
 	const collapsed = output();
 	expect(collapsed).toContain("• Ran codemode ×2");
 	expect(lines().filter((line) => line.includes("▸"))).toHaveLength(5);
-	expect(collapsed).toContain("• Ran bash echo demo · failed ▸");
+	expect(collapsed).toContain("• Ran bash echo demo ▸");
 	expect(collapsed).toContain("• Ran codemode three() ▸");
 	expect(collapsed).toContain("• Ran codemode four() ▸");
 	expect(collapsed).not.toContain("line1");
@@ -256,13 +256,18 @@ test("parallel calls preserve manual disclosure across partial and final results
 	second.updateResult({ content: [{ type: "text", text: "partial" }], isError: false }, true);
 	expect(out()).toContain("text(2); · running ▾");
 	second.updateResult({ content: [{ type: "text", text: "failure B" }], isError: true });
-	expect(out()).toContain("text(2); · failed ▾");
+	expect(out()).toContain("text(2); ▾");
 	expect(out()).toContain("  3  text(n);");
 	expect(out()).toContain("failure B");
 	first.updateResult({ content: [{ type: "text", text: "success A" }], isError: false });
 	expect(out()).toContain("  3  text(n);");
 	expect(out()).toContain("success A");
-	expect(out()).toContain("text(2); · failed ▾");
+	clickLine(doc, "text(2); ▾");
+	const rawRow = () => doc.render(72).find((s) => plain(s).includes("└─ text(2);"))!;
+	expect(rawRow()).toContain(harness.ctx.ui.theme.fg("error", "\x1b[2m   └─ text(2); ▸\x1b[22m"));
+	clickLine(doc, "text(2); ▸");
+	expect(rawRow()).not.toContain("\x1b[2m");
+	expect(out()).toContain("text(2); ▾");
 	expect(out()).toContain("failure B");
 });
 
@@ -408,7 +413,7 @@ test("writing arguments does not start the clock; cancellation keeps disclosure 
 		now.mockReturnValue(30_000);
 		expect(out()).toContain("a() · cancelled · 3s ▾");
 		expect(out()).toContain("b · cancelled ▸");
-		expect(out()).toContain("c · failed ▸");
+		expect(out()).toContain("c ▸");
 		expect(out()).toContain("×3 · 1 failed");
 		expect(out()).not.toContain("running");
 	} finally {
@@ -471,7 +476,7 @@ test("running shimmer shares one clock, never reflows the row, and stops when id
 			doc.render(72);
 			expect(stop).not.toHaveBeenCalled();
 			b.updateResult({ content: [], isError: true });
-			expect(doc.render(72).map(plain).join("\n")).toContain("b() · failed ▸");
+			expect(doc.render(72).map(plain).join("\n")).toContain("b() ▸");
 			expect(stop).toHaveBeenCalledTimes(reduced ? 0 : 1);
 			groups.dispose();
 		}
@@ -872,7 +877,7 @@ test("write counts compare against the prior file and stay after each grouped pa
 		const rows = doc.render(72).map(plain).join("\n");
 		expect(rows).toContain("├─ docs/notes.md +2 -1 ▸");
 		expect(rows).toContain("├─ docs/notes.md +0 -0 ▸");
-		expect(rows).toContain("└─ docs/notes.md · failed ▸");
+		expect(rows).toContain("└─ docs/notes.md ▸");
 		expect(h.roles).toContainEqual(["toolDiffAdded", "+2"]);
 		expect(h.roles).toContainEqual(["toolDiffRemoved", "-1"]);
 		expect(doc.render(42).map(plain).join("\n")).toContain("… +2 -1 ▸");
