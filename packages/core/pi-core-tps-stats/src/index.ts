@@ -82,6 +82,7 @@ export default function (pi: ExtensionAPI) {
 	let turnStart = 0;
 	let streamStart = 0;
 	let resetTimer: ReturnType<typeof setTimeout> | undefined;
+	let sessionContext: ExtensionContext | undefined;
 
 	// ponytail: color by speed — <=40 red, <=80 yellow, <100 white, >=100 green
 	function tpsColored(t: { fg(color: string, text: string): string }, v: number): string {
@@ -123,6 +124,20 @@ export default function (pi: ExtensionAPI) {
 			if (tpsValues.length === 0) ctx.ui.setStatus("tps", undefined);
 		}, 2000);
 	}
+
+	pi.on("session_start", (_event, ctx) => {
+		sessionContext = ctx;
+	});
+
+	pi.on("session_shutdown", () => {
+		sessionContext = undefined;
+		clearTimeout(resetTimer);
+	});
+
+	pi.events.on("pi-senja:speed-tier-change", (key) => {
+		const model = sessionContext?.model;
+		if (sessionContext && model && key === `${model.provider}/${model.id}`) resetStats(sessionContext, key);
+	});
 
 	pi.on("turn_start", (event: TurnStartEvent, _ctx: ExtensionContext) => {
 		turnStart = event.timestamp;
@@ -166,6 +181,11 @@ export default function (pi: ExtensionAPI) {
 	pi.on("model_select", (event: ModelSelectEvent, ctx: ExtensionContext) => {
 		// ponytail: reset on model change — different models, different speeds
 		resetStats(ctx, `${event.model.provider}/${event.model.id}`);
+	});
+
+	pi.on("thinking_level_select", ({ level, previousLevel }, ctx) => {
+		const model = ctx.model;
+		if (model && level !== previousLevel) resetStats(ctx, `${model.provider}/${model.id}`);
 	});
 
 	pi.registerCommand("tps-stats", {

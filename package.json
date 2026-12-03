@@ -20,6 +20,7 @@
 		"release": "bash scripts/release.sh"
 	},
 	"overrides": {
+		"cross-spawn": "7.1.2",
 		"@earendil-works/pi-coding-agent": {
 			"minimatch": "11.0.8",
 			"undici": "8.12.4"

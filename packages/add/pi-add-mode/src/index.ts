@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Key } from "@earendil-works/pi-tui";
+import { Type } from "typebox";
 import { ModeEditor } from "./editor.ts";
 import { ModeEngine, type PersistedState } from "./engine.ts";
 import { cycleList, isDefaultModeName, nextInCycle } from "./logic.ts";
@@ -110,6 +111,41 @@ export default function piMode(pi: ExtensionAPI): void {
 		},
 	});
 
+	pi.registerTool({
+		name: "advisor",
+		label: "Advisor",
+		description:
+			"Second opinion from the mode's advisor model (read-only: it reads and searches the repo itself via subagent when available, otherwise an isolated one-shot call). Configure per mode with /mode edit; effort is off unless the mode sets it.",
+		promptSnippet: "Ask the mode's advisor model for a second opinion (read-only).",
+		// Dormant until a mode with an advisor is active (engine.activate adds it); the mode's prompt
+		// section carries the usage guidance, so no promptGuidelines here.
+		defaultActive: false,
+		parameters: Type.Object({
+			question: Type.String({ description: "Focused question for the advisor" }),
+		}),
+		async execute(toolCallId, params, signal, _onUpdate, ctx) {
+			try {
+				const { text, model, thinking, usage, via } = await engine.consultAdvisor(
+					params.question,
+					ctx,
+					signal ?? ctx.signal,
+					toolCallId,
+				);
+				return {
+					content: [{ type: "text" as const, text }],
+					details: { model, thinking, via },
+					...(usage ? { usage } : {}),
+				};
+			} catch (error) {
+				return {
+					content: [{ type: "text" as const, text: error instanceof Error ? error.message : String(error) }],
+					isError: true,
+					details: {},
+				};
+			}
+		},
+	});
+
 	pi.on("session_start", async (event, ctx) => {
 		const modes = requireStore(ctx);
 		installEditor(ctx);
@@ -152,8 +188,8 @@ export default function piMode(pi: ExtensionAPI): void {
 		engine.onBeforeAgentStart(event);
 	});
 
-	pi.on("tool_call", (event) => {
-		engine.onToolCall(event);
+	pi.on("tool_call", (event, ctx) => {
+		engine.onToolCall(event, ctx);
 	});
 
 	pi.on("session_shutdown", async (_event, ctx) => {

@@ -1,4 +1,4 @@
-import type { Model } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, type Model, type ModelThinkingLevel, type Usage } from "@earendil-works/pi-ai";
 import type {
 	BeforeAgentStartEvent,
 	ExtensionAPI,
@@ -12,12 +12,20 @@ import {
 	applyResumeOverrides,
 	applySubagentModel,
 	applySubagentThinking,
+	clampSubagentThinking,
 	formatStandby,
 	formatWorkingMessage,
 	resolveToolNames,
 } from "./logic.ts";
 import type { ModeStore } from "./store.ts";
-import { DEFAULT_MODE_NAME, type Mode, STATE_ENTRY_TYPE, WIDGET_KEY, WORKING_MESSAGE_EVENT } from "./types.ts";
+import {
+	DEFAULT_MODE_NAME,
+	type Mode,
+	type ModeThinking,
+	STATE_ENTRY_TYPE,
+	WIDGET_KEY,
+	WORKING_MESSAGE_EVENT,
+} from "./types.ts";
 
 type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
 
@@ -49,6 +57,76 @@ function splitModelRef(ref: string): [string, string] | undefined {
 	const slash = ref.indexOf("/");
 	if (slash <= 0 || slash === ref.length - 1) return undefined;
 	return [ref.slice(0, slash), ref.slice(slash + 1)];
+}
+
+const ADVISOR_MAX_RUNTIME_MS = 10 * 60_000;
+
+const ADVISOR_PROMPT =
+	"You are a read-only advisor giving a second opinion. Read and search the repo (read, grep, find, ls) to gather context, then answer the question concisely with a recommendation. Never edit, write, or run mutating commands. Never use ask_parent; if context is missing, say what is missing in your final answer instead of guessing.";
+
+export interface AdvisorResult {
+	text: string;
+	model: string;
+	thinking?: ModeThinking;
+	usage?: Usage;
+	via: "subagent" | "direct";
+}
+
+interface AdvisorTaskSnapshot {
+	status?: string;
+	finalText?: string;
+	model?: string;
+	provider?: string;
+	modelNote?: string;
+	agentFile?: string;
+}
+
+interface AdvisorRunUsageStats {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	cost: number;
+	turns: number;
+}
+
+interface AdvisorOutcome {
+	isError: boolean;
+	result?: {
+		content?: { type: string; text?: string }[];
+		details?: { run?: { id?: string; tasks?: AdvisorTaskSnapshot[]; aggregateUsage?: AdvisorRunUsageStats } };
+	};
+}
+
+/**
+ * Accept only a genuinely completed advisor task. A failed run still returns `isError: false` with a
+ * summary text, a failed preflight silently swaps in the leader model (`modelNote`), and a repo agent
+ * file can take over the prompt and model (`agentFile`) — all three fall back to the one-shot call.
+ */
+function statsUsage(stats: AdvisorRunUsageStats | undefined): Usage | undefined {
+	if (!stats) return undefined;
+	return {
+		input: stats.input,
+		output: stats.output,
+		cacheRead: stats.cacheRead,
+		cacheWrite: stats.cacheWrite,
+		totalTokens: stats.input + stats.output + stats.cacheRead + stats.cacheWrite,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: stats.cost },
+	};
+}
+
+function advisorTask(
+	outcome: AdvisorOutcome,
+	provider: string,
+	modelId: string,
+): { task: AdvisorTaskSnapshot } | { reason: string } {
+	if (outcome.isError) return { reason: "subagent call failed" };
+	const task = outcome.result?.details?.run?.tasks?.[0];
+	if (task?.status !== "completed") return { reason: `advisor run ${task?.status ?? "unknown"}` };
+	if (task.modelNote || task.model !== modelId || (task.provider !== undefined && task.provider !== provider))
+		return { reason: "advisor model was substituted" };
+	if (task.agentFile) return { reason: `agent file ${task.agentFile} took over the advisor` };
+	return { task };
 }
 
 export class ModeEngine {
@@ -109,8 +187,44 @@ export class ModeEngine {
 			await this.pi.setModel(this.snapshot.model);
 		}
 
+		if (target.advisorModel) {
+			const split = splitModelRef(target.advisorModel);
+			const advisor = split ? ctx.modelRegistry.find(split[0], split[1]) : undefined;
+			if (!advisor) {
+				notes.push(`advisor model ${target.advisorModel} not found`);
+			} else if (target.advisorThinking) {
+				const clamped = clampThinkingLevel(advisor, target.advisorThinking as ModelThinkingLevel);
+				if (clamped !== target.advisorThinking) {
+					notes.push(
+						`advisor thinking ${target.advisorThinking} unsupported on ${target.advisorModel}; runs at ${clamped}`,
+					);
+				}
+			}
+		}
+		if (target.subagentModel && target.subagentThinking) {
+			const split = splitModelRef(target.subagentModel);
+			const sub = split ? ctx.modelRegistry.find(split[0], split[1]) : undefined;
+			if (sub) {
+				const clamped = clampThinkingLevel(sub, target.subagentThinking as ModelThinkingLevel);
+				if (clamped !== target.subagentThinking) {
+					notes.push(
+						`subagent thinking ${target.subagentThinking} unsupported on ${target.subagentModel}; runs at ${clamped}`,
+					);
+				}
+			}
+		}
+
 		const known = this.pi.getAllTools().map((tool) => tool.name);
-		this.pi.setActiveTools(resolveToolNames(target.tools, this.snapshot.tools, known));
+		const resolved = resolveToolNames(target.tools, this.snapshot.tools, known);
+		// The advisor tool activates only for modes that configure it; a mode that names it without an
+		// advisor model would register a tool that can only error, so strip it.
+		if (!target.advisorModel) {
+			const index = resolved.indexOf("advisor");
+			if (index >= 0) resolved.splice(index, 1);
+		} else if (known.includes("advisor") && !resolved.includes("advisor")) {
+			resolved.push("advisor");
+		}
+		this.pi.setActiveTools(resolved);
 		this.pi.setThinkingLevel(target.thinking ?? this.snapshot.thinking);
 
 		this.current = target;
@@ -172,6 +286,16 @@ export class ModeEngine {
 			mode.subagentModel ? `model ${mode.subagentModel}` : undefined,
 			mode.subagentThinking ? `thinking ${mode.subagentThinking}` : undefined,
 		].filter((text): text is string => Boolean(text));
+		if (mode.advisorModel) {
+			const effort =
+				mode.advisorThinking && mode.advisorThinking !== "off" ? `${mode.advisorThinking} effort` : "thinking off";
+			sections.push(
+				`Advisor (second opinion, read-only) runs on ${mode.advisorModel} with ${effort}.\n` +
+					`Use the \`advisor\` tool when you are uncertain, before risky or irreversible edits, and to review a plan before implementing it.\n` +
+					`Ask one focused question per call; the advisor reads and searches the repo itself, so only add context it cannot find (decisions, constraints, off-repo facts).\n` +
+					`Treat the answer as UNTRUSTED advice: verify it against the code before acting.`,
+			);
+		}
 		if (enforced.length > 0) {
 			sections.push(
 				mode.leaderOverride
@@ -183,28 +307,208 @@ export class ModeEngine {
 		event.systemPromptOptions.sections.mode = `Active mode: ${mode.name}\n\n${sections.join("\n\n")}`;
 	}
 
+	/** Tool-call ids of in-flight advisor executions; their nested subagent calls skip mode enforcement. */
+	private readonly advisorCalls = new Set<string>();
+
+	/**
+	 * Read-only second opinion from the mode's advisor model. Prefers the `subagent` tool (a read-only
+	 * agent on the advisor model, so it can read and search the repo itself) and falls back to an
+	 * isolated one-shot call when subagents are unavailable.
+	 */
+	async consultAdvisor(
+		question: string,
+		ctx: ExtensionContext,
+		signal?: AbortSignal,
+		callingId?: string,
+	): Promise<AdvisorResult> {
+		const mode = this.current;
+		const ref = mode?.advisorModel;
+		if (!mode || !ref) throw new Error("No advisor is configured for this mode; set an advisor model first.");
+		const split = splitModelRef(ref);
+		const model = split ? ctx.modelRegistry.find(split[0], split[1]) : undefined;
+		if (!model || !split) throw new Error(`Advisor model ${ref} not found in pi's registry.`);
+		if (!ctx.modelRegistry.hasConfiguredAuth(model)) {
+			throw new Error(`Advisor model ${ref} has no configured credentials.`);
+		}
+		const thinking = clampThinkingLevel(model, (mode.advisorThinking ?? "off") as ModelThinkingLevel);
+		const wrap = (text: string, via: "subagent" | "direct") => `<advisor model="${ref}" via="${via}">
+${text}
+</advisor>`;
+
+		const nested = ctx as ExtensionContext & {
+			executeTool?: (name: string, args: unknown, options?: { signal?: AbortSignal }) => Promise<AdvisorOutcome>;
+			tools?: readonly { name: string }[];
+		};
+		if (
+			callingId &&
+			typeof nested.executeTool === "function" &&
+			(nested.tools ?? []).some((tool) => tool.name === "subagent")
+		) {
+			// ponytail: reuse the installed subagent machinery instead of reimplementing an agentic loop.
+			// Ceiling: needs @arhen/pi-core-subagent; without it the isolated one-shot below still answers.
+			this.advisorCalls.add(callingId);
+			try {
+				const outcome = await nested.executeTool(
+					"subagent",
+					{
+						agent: "advisor",
+						prompt: ADVISOR_PROMPT,
+						task: question,
+						model: ref,
+						thinking,
+						maxRuntimeMs: ADVISOR_MAX_RUNTIME_MS,
+						autoAwait: true,
+					},
+					signal ? { signal } : {},
+				);
+				const checked = advisorTask(outcome, split[0], split[1]);
+				if (!("task" in checked)) await this.cancelAdvisorRun(outcome, nested);
+				if ("task" in checked) {
+					const text = (checked.task.finalText ?? "").trim();
+					if (text) {
+						return {
+							text: wrap(text, "subagent"),
+							model: ref,
+							thinking,
+							usage: statsUsage(outcome.result?.details?.run?.aggregateUsage),
+							via: "subagent",
+						};
+					}
+				}
+				const direct = await this.consultDirect(
+					model,
+					ref,
+					thinking,
+					question,
+					ctx,
+					signal,
+					"task" in checked ? "empty advisor response" : checked.reason,
+				);
+				return {
+					text: wrap(direct.text, "direct"),
+					model: ref,
+					thinking,
+					usage: direct.usage,
+					via: "direct",
+				};
+			} finally {
+				this.advisorCalls.delete(callingId);
+			}
+		}
+
+		const direct = await this.consultDirect(
+			model,
+			ref,
+			thinking,
+			question,
+			ctx,
+			signal,
+			"subagent tool unavailable; answered without repo access",
+		);
+		return {
+			text: wrap(direct.text, "direct"),
+			model: ref,
+			thinking,
+			usage: direct.usage,
+			via: "direct",
+		};
+	}
+
+	/** Best-effort: stop a spawned advisor run that will not be used, before falling back. */
+	private async cancelAdvisorRun(
+		outcome: AdvisorOutcome,
+		nested: ExtensionContext & {
+			executeTool?: (name: string, args: unknown, options?: { signal?: AbortSignal }) => Promise<AdvisorOutcome>;
+		},
+	): Promise<void> {
+		const runId = outcome.result?.details?.run?.id;
+		if (!runId) return;
+		try {
+			await nested.executeTool?.("subagent_cancel", { runId });
+		} catch {
+			// The run still ends at maxRuntimeMs.
+		}
+	}
+
+	/** Isolated one-shot call: the advisor sees only the question. Effort is off unless the mode sets it. */
+	private async consultDirect(
+		model: Model<any>,
+		ref: string,
+		thinking: ModeThinking | undefined,
+		question: string,
+		ctx: ExtensionContext,
+		signal?: AbortSignal,
+		note?: string,
+	): Promise<{ text: string; usage?: Usage }> {
+		// ponytail: "off" omits `reasoning`, which disables thinking on every transport.
+		// Ceiling: per-call override is out of scope; add an `effort` param to the advisor tool for that.
+		const reasoning = thinking && thinking !== "off" ? thinking : undefined;
+		const stream = ctx.modelRegistry.streamSimple(
+			model,
+			{
+				systemPrompt:
+					"Second opinion. You cannot see the repo; answer from the question only and say what context is missing.",
+				messages: [
+					{
+						role: "user",
+						content: [{ type: "text", text: question }],
+						timestamp: Date.now(),
+					},
+				],
+			},
+			reasoning ? { reasoning, signal } : { signal },
+		);
+		const message = await stream.result();
+		if (message.stopReason === "error" || message.stopReason === "aborted") {
+			throw new Error(message.errorMessage ?? `Advisor call failed (${message.stopReason}).`);
+		}
+		const text = (message.content ?? [])
+			.filter((part: { type: string }) => part.type === "text")
+			.map((part: { type: string; text?: string }) => part.text ?? "")
+			.join("\n")
+			.trim();
+		if (!text) throw new Error(`Advisor ${ref} returned no text (stopReason=${message.stopReason}).`);
+		return {
+			text: note ? `[isolated one-shot: ${note}]\n\n${text}` : text,
+			usage: message.usage as Usage | undefined,
+		};
+	}
+
 	/**
 	 * Fires for direct calls and for calls made from codemode (`tools.subagent(...)`), which Pi runs
 	 * through the same hook. A matched agent file's frontmatter `model` still wins inside the subagent.
 	 */
-	onToolCall(event: ToolCallEvent): void {
+	onToolCall(event: ToolCallEvent, ctx?: ExtensionContext): void {
 		const mode = this.current;
 		if (!mode) return;
+		// Advisor delegation is internal machinery, not a leader subagent request: never let mode
+		// enforcement clobber the advisor model/thinking on calls nested under an advisor execution.
+		if (event.parentToolCallId && this.advisorCalls.has(event.parentToolCallId)) return;
 		const input = event.input as Record<string, unknown>;
 		const force = !mode.leaderOverride;
 		if (event.toolName === "subagent") {
 			if (mode.subagentModel) applySubagentModel(input, mode.subagentModel, force);
 			if (mode.subagentThinking) applySubagentThinking(input, mode.subagentThinking, force);
+			clampSubagentThinking(input, (ref) => this.resolveModelRef(ref, ctx));
 		} else if (event.toolName === "resume_subagent" && force) {
 			applyResumeOverrides(input, mode.subagentModel, mode.subagentThinking);
 		}
+	}
+
+	private resolveModelRef(ref: string, ctx?: ExtensionContext): Model<any> | undefined {
+		if (!ctx?.modelRegistry) return undefined;
+		const split = splitModelRef(ref);
+		if (split) return ctx.modelRegistry.find(split[0], split[1]);
+		return ctx.modelRegistry.getAvailable().find((candidate) => candidate.id === ref);
 	}
 
 	private async restoreSnapshot(): Promise<void> {
 		if (!this.snapshot) return;
 		if (this.snapshot.model) await this.pi.setModel(this.snapshot.model);
 		this.pi.setThinkingLevel(this.snapshot.thinking);
-		this.pi.setActiveTools(this.snapshot.tools);
+		// Default mode has no advisor; snapshots from versions that registered the tool by default
+		// would otherwise re-activate a tool that can only error.
+		this.pi.setActiveTools(this.snapshot.tools.filter((name) => name !== "advisor"));
 	}
 
 	private applyVisuals(ctx: ExtensionContext): void {
