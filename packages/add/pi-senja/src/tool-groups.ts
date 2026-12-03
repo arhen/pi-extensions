@@ -23,6 +23,7 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 
+import { titleHeader } from "./codemode-title.ts";
 import { countDiff } from "./diff-counts.ts";
 
 type ToolRow = Component & {
@@ -115,10 +116,7 @@ function describe(tool: ToolRow): [verb: string, subject: string, hasTitle?: boo
 			return ["Ran", summary(a.command)];
 		case "codemode": {
 			const code = a.code ?? a.input ?? a.source ?? a.script;
-			const title =
-				typeof code === "string"
-					? /^(?:\/\/ @options:[^\n]*\n)?\/\/ @title:[ \t]*([^\r\n]+)/.exec(code.slice(0, 2048))
-					: undefined;
+			const title = typeof code === "string" ? titleHeader.exec(code) : undefined;
 			const plan = summary(title?.[1]);
 			return ["Ran", plan || summary(code), !!plan];
 		}

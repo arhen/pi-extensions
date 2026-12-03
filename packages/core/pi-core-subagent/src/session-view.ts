@@ -97,7 +97,7 @@ interface TranscriptRenderer {
 		starts?: ReadonlyMap<string, number>,
 		cancelled?: ReadonlyMap<string, number | undefined>,
 	): { root: Container; dispose(): void };
-	codemodeGuide: string;
+	installTitles?(pi: ExtensionAPI): void;
 	trackWrites?(pi: ExtensionAPI): void;
 }
 

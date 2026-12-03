@@ -662,10 +662,11 @@ export class SubagentManager {
 				extensionFactories: [
 					...((await codemodeFactories()) ?? []),
 					...(renderer?.trackWrites ? [renderer.trackWrites] : []),
+					...(renderer?.installTitles ? [renderer.installTitles] : []),
 				],
 				appendSystemPromptOverride: (base) => [
 					...base,
-					[prompt?.trim(), subagentInstruction, renderer?.codemodeGuide].filter(Boolean).join("\n\n"),
+					[prompt?.trim(), subagentInstruction].filter(Boolean).join("\n\n"),
 				],
 			});
 			await loader.reload();

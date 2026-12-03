@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { VERSION } from "@earendil-works/pi-coding-agent";
+import type { Tool } from "@earendil-works/pi-ai";
+import { convertResponsesTools } from "@earendil-works/pi-ai/api/openai-responses-shared";
+import { createCodemodeExtension, VERSION } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { ModeEngine } from "../../pi-add-mode/src/engine.ts";
 import type { ModeStore } from "../../pi-add-mode/src/store.ts";
@@ -50,21 +52,50 @@ function footerText(h: ReturnType<typeof createHarness>, width = 400): string[] 
 }
 
 describe("startup and toggle", () => {
-	test("codemode title guidance is scoped to enabled interactive runs and not duplicated", async () => {
+	test("new calls require titles in raw and JSON modes only while Senja is enabled", async () => {
 		const h = createHarness();
-		const options = { selectedTools: ["read"], promptGuidelines: [] as string[] };
-		const run = () => h.emit("before_agent_start", { systemPromptOptions: options });
-		await run();
-		expect(options.promptGuidelines).toEqual([]);
-		options.selectedTools.push("codemode");
-		await run();
-		await run();
-		expect(options.promptGuidelines).toHaveLength(1);
-		expect(options.promptGuidelines[0]).toContain("// @title:");
+		let native!: Tool;
+		await createCodemodeExtension()({
+			...h.api,
+			registerTool: (tool) => {
+				native = tool;
+			},
+		});
+		const history = {
+			role: "assistant",
+			content: [{ type: "toolCall", name: "codemode", arguments: { code: "text(0)" } }],
+		};
+		const original = { role: "system", toolsAdded: [native] };
+		const request = () => h.emit("context_with_system", { messages: [history, original] });
+		const check = (code: string, toolName = "codemode") => h.emit("tool_call", { toolName, input: { code } });
+		const { messages } = (await request()) as { messages: [typeof history, typeof original] };
+		expect(messages[0]).toBe(history);
+		const tools = messages[1].toolsAdded;
+		expect(tools[0]!.description).toBe(native.description);
+		const [raw] = convertResponsesTools(tools, { supportsOpenAIGrammarTools: true });
+		const [json] = convertResponsesTools(tools);
+		expect(raw).toMatchObject({ type: "custom", format: { syntax: "lark" } });
+		expect(JSON.stringify(raw)).toContain("TITLE_LINE NEWLINE SOURCE");
+		expect(json?.type).toBe("function");
+		const pattern = new RegExp((json as any).parameters.properties.code.pattern);
+		for (const [code, valid] of [
+			["text(0)", false],
+			["// @title:  \ntext(0)", false],
+			["// @title: Plan", false],
+			["text(0)\n// @title: Late", false],
+			["// @title: Read file\ntext(0)", true],
+			['// @options: {"timeout_ms":500}\r\n// @title: Read file\r\ntext(0)', true],
+		] as const) {
+			expect(pattern.test(code)).toBe(valid);
+			const result = await check(code);
+			if (valid) expect(result).toBeUndefined();
+			else expect(result).toMatchObject({ block: true, reason: expect.stringContaining("// @title:") });
+		}
+		expect(await check("text(0)", "bash")).toBeUndefined();
+		expect(JSON.stringify(native.parameters)).not.toContain('"pattern"');
 		await h.toggle();
-		options.promptGuidelines.length = 0;
-		await run();
-		expect(options.promptGuidelines).toEqual([]);
+		expect(await request()).toBeUndefined();
+		expect(await check("text(0)")).toBeUndefined();
 	});
 
 	test("factory only registers; terminal startup installs Senja header/footer/theme", async () => {

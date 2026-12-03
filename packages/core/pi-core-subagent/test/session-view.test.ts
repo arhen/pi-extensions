@@ -87,7 +87,13 @@ test("Senja mounts on a child, keeps an open live row through replay, and leaves
 		close() {},
 	};
 	const renderer = transcriptRenderer(h.api);
-	expect(renderer?.codemodeGuide).toContain("// @title:");
+	const childHooks = new Map<string, (e: unknown) => unknown>();
+	renderer!.installTitles!({
+		on: (name: string, handler: (e: unknown) => unknown) => childHooks.set(name, handler),
+	} as any);
+	const untitled = () => childHooks.get("tool_call")!({ toolName: "codemode", input: { code: "text(1)" } });
+	expect(untitled()).toMatchObject({ block: true });
+	expect(childHooks.has("context_with_system")).toBe(true);
 	const view = createSessionView({ ...opts, renderer });
 	try {
 		const lines = view.render(90).map(strip);
@@ -126,6 +132,7 @@ test("Senja mounts on a child, keeps an open live row through replay, and leaves
 		view.dispose();
 	}
 	await h.toggle();
+	expect(untitled()).toBeUndefined();
 	expect(transcriptRenderer(h.api)).toBeUndefined();
 	const fallback = createSessionView(opts);
 	try {
