@@ -305,14 +305,16 @@ function thinkingRow(region: MouseRegion, theme: Theme, tui: TUI): Component & {
 	const open = child instanceof Markdown;
 	const padding = open ? (Reflect.get(child, "paddingX") ?? 0) : 0;
 	const margin = " ".repeat(padding);
-	const bulb = theme.fg("dim", "\uEA61 ");
+	const glyph = "\uEA61 ";
+	const litBulb = theme.fg("warning", glyph);
+	const bulb = theme.fg("dim", glyph);
 	const indent = " ".repeat(visibleWidth(bulb));
 	return {
 		live: false,
 		render(width) {
 			const label = theme.italic(theme.fg("thinkingText", this.live ? "Thinking…" : "Thought"));
 			const guide = this.guide ?? " ";
-			if (!open) return [truncateToWidth(guide + bulb + label, width)];
+			if (!open) return [truncateToWidth(guide + (this.live ? litBulb : bulb) + label, width)];
 			const prefix = guide + indent;
 			const inner = Math.max(1, width - visibleWidth(prefix));
 			const lines = region.render(inner + padding).map((line) => {
