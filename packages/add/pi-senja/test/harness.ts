@@ -11,7 +11,7 @@ import type {
 	Theme,
 	ThemeColor,
 } from "@earendil-works/pi-coding-agent";
-import type { Component, TUI } from "@earendil-works/pi-tui";
+import { type Color, type Component, foregroundAnsi, rgbColor, type TUI } from "@earendil-works/pi-tui";
 import senja from "../src/index.ts";
 import palette from "../themes/senja.json";
 
@@ -36,6 +36,8 @@ export function createHarness(mode: ExtensionContext["mode"] = "tui") {
 	const commands = new Map<string, Command>();
 	const roles: Array<[ThemeColor | Parameters<Theme["bg"]>[0], string]> = [];
 	const theme = {
+		colors: { error: rgbColor(234, 105, 98), toolSuccessBg: rgbColor(50, 48, 47) },
+		style: (text: string, { fg }: { fg: Color }) => `${foregroundAnsi(fg, "truecolor")}${text}\x1b[39m`,
 		fg(role: ThemeColor, text: string) {
 			roles.push([role, text]);
 			const variable = palette.colors[role as keyof typeof palette.colors];

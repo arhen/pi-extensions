@@ -686,7 +686,9 @@ export function createTranscriptView(
 					const row = rowWidth <= 1 ? icon : theme.fg("dim", branch) + (active ? shimmer(line, frame) : line);
 					call.label.setText(
 						state === "failed" && !open && color
-							? theme.fg("error", `\x1b[2m${stripTerminalSequences(row)}\x1b[22m`)
+							? theme.style(stripTerminalSequences(row), {
+									fg: mixColors(theme.colors.error, theme.colors.toolSuccessBg, 0.15, "srgb"),
+								})
 							: row,
 					);
 				}

@@ -264,9 +264,10 @@ test("parallel calls preserve manual disclosure across partial and final results
 	expect(out()).toContain("success A");
 	clickLine(doc, "text(2); ▾");
 	const rawRow = () => doc.render(72).find((s) => plain(s).includes("└─ text(2);"))!;
-	expect(rawRow()).toContain(harness.ctx.ui.theme.fg("error", "\x1b[2m   └─ text(2); ▸\x1b[22m"));
+	expect(rawRow()).toContain("\x1b[38;2;206;96;90m   └─ text(2); ▸\x1b[39m");
 	clickLine(doc, "text(2); ▸");
-	expect(rawRow()).not.toContain("\x1b[2m");
+	expect(rawRow()).toContain(harness.ctx.ui.theme.fg("dim", "text(2);"));
+	expect(rawRow()).not.toContain("\x1b[1m");
 	expect(out()).toContain("text(2); ▾");
 	expect(out()).toContain("failure B");
 });
