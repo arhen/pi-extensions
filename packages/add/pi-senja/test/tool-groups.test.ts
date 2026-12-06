@@ -764,6 +764,83 @@ test("100 calls: reveal older calls above the latest ten without changing indivi
 	groups.dispose();
 });
 
+test("answered questions collapse to their chosen answers instead of the raw JSON", () => {
+	initTheme("dark", false);
+	const h = createHarness();
+	const doc = new Container();
+	const chat = new Container();
+	doc.children = [new Container(), new Container(), chat];
+	const tui = { children: [doc], requestRender() {} } as unknown as TUI;
+	const groups = installToolGroups(tui, h.ctx.ui.theme)!;
+	const questions = [
+		{
+			question: "Which auth?",
+			header: "Auth",
+			options: [
+				{ label: "JWT", description: "" },
+				{ label: "Session", description: "" },
+			],
+		},
+		{
+			question: "Which DB?",
+			header: "Storage",
+			options: [
+				{ label: "Postgres", description: "" },
+				{ label: "SQLite", description: "" },
+			],
+		},
+	];
+	const add = (id: string, details: Record<string, unknown>, asked = questions) => {
+		const tool = new ToolExecutionComponent("ask_user_question", id, { questions: asked }, {}, undefined, tui, "/");
+		tool.updateResult({
+			content: [{ type: "text", text: "User has answered your questions: ..." }],
+			details,
+			isError: false,
+		});
+		chat.addChild(tool);
+	};
+	const out = () => doc.render(120).map(plain).join("\n");
+	try {
+		add("u", {
+			answers: [
+				{ questionIndex: 0, question: questions[0]!.question, kind: "option", answer: "JWT" },
+				{
+					questionIndex: 1,
+					question: questions[1]!.question,
+					kind: "multi",
+					answer: null,
+					selected: ["Postgres", "SQLite"],
+				},
+			],
+			cancelled: false,
+		});
+		add(
+			"m",
+			{
+				answers: [{ questionIndex: 0, question: questions[0]!.question, kind: "option", answer: "JWT" }],
+				cancelled: false,
+			},
+			[questions[0]!],
+		);
+		add("c", { answers: [], cancelled: true });
+		const rows = out();
+		expect(rows).toContain("• Asked ×3");
+		expect(rows).toContain("├─ 2 questions ▸");
+		expect(rows).toContain("├─ Auth: JWT ▸");
+		expect(rows).toContain("└─ Auth · declined ▸");
+		expect(rows).not.toContain('"question"');
+		clickLine(doc, "2 questions ▸");
+		const expanded = out();
+		expect(expanded).toContain(questions[0]!.question);
+		expect(expanded).toMatch(/→ JWT/);
+		expect(expanded).toMatch(/→ Postgres, SQLite/);
+		expect(expanded).toContain("Storage");
+		expect(expanded).not.toContain('"options"');
+	} finally {
+		groups.dispose();
+	}
+});
+
 test("native tool fills disappear from results and image captions, not source and diffs", () => {
 	initTheme("dark", false);
 	const doc = new Container();

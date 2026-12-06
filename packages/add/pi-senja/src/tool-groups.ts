@@ -37,7 +37,12 @@ type ToolRow = Component & {
 	result?: {
 		isError: boolean;
 		durationMs?: number;
-		details?: { diff?: string; senjaCounts?: ReturnType<typeof countDiff> };
+		details?: {
+			diff?: string;
+			senjaCounts?: ReturnType<typeof countDiff>;
+			cancelled?: boolean;
+			answers?: { questionIndex: number; kind: string; answer?: string | null; selected?: string[] }[];
+		};
 		content?: { type: string; text?: string }[];
 	};
 	setExpanded(value: boolean): void;
@@ -109,6 +114,26 @@ function describe(tool: ToolRow): [verb: string, subject: string, hasTitle?: boo
 			return ["Searched", summary(a.pattern)];
 		case "web_search":
 			return ["Searched the web", summary(a.query)];
+		case "ask_user_question": {
+			const questions = Array.isArray(a.questions) ? (a.questions as Record<string, unknown>[]) : [];
+			const details = tool.result?.details;
+			if (details?.cancelled) return ["Asked", `${summary(questions[0]?.header)} · declined`];
+			const answers = details?.answers;
+			if (!Array.isArray(answers) || questions.length === 0) return ["Asked", summary(questions[0]?.question)];
+			if (questions.length > 1) return ["Asked", `${questions.length} questions`];
+			return [
+				"Asked",
+				questions
+					.map((q, i) => {
+						const answer = answers.find((entry) => entry.questionIndex === i);
+						if (!answer) return "";
+						const value = answer.kind === "multi" ? (answer.selected ?? []).join(", ") : (answer.answer ?? "");
+						return `${summary(q.header) || `Q${i + 1}`}: ${summary(value)}`;
+					})
+					.filter(Boolean)
+					.join(" · "),
+			];
+		}
 		case "edit":
 		case "write":
 			return ["", summary(a.path ?? a.file_path)];
@@ -290,6 +315,44 @@ function indentedDetails(
 			const result = tool.handleMouse?.({ ...event, x, y, width: contentWidth, height });
 			if (tool.toolName === "codemode" && full && !tool.expanded) previews.add(tool);
 			return result;
+		},
+	};
+}
+
+/** Answered questions read as Q → A instead of the tool's raw JSON arguments. */
+function answeredDetails(tool: ToolRow, theme: Theme) {
+	const questions = Array.isArray(tool.args?.questions) ? (tool.args.questions as Record<string, unknown>[]) : [];
+	const answers = tool.result?.details?.answers ?? [];
+	return {
+		guide: "",
+		revision: 0,
+		invalidate() {},
+		render(width: number) {
+			const prefix = sliceByColumn(this.guide, 0, Math.max(0, visibleWidth(this.guide) - 1));
+			const inner = Math.max(1, width - visibleWidth(prefix) - 1);
+			const lines: string[] = [];
+			for (const [i, question] of questions.entries()) {
+				const header = summary(question.header) || `Q${i + 1}`;
+				lines.push(
+					...wrapTextWithAnsi(
+						`${theme.fg("customMessageLabel", header)}  ${theme.fg("dim", summary(question.question))}`,
+						inner,
+					),
+				);
+				const answer = answers.find((entry) => entry.questionIndex === i);
+				const value = !answer
+					? "no answer"
+					: answer.kind === "multi"
+						? (answer.selected ?? []).join(", ")
+						: (answer.answer ?? "");
+				const parts = wrapTextWithAnsi(theme.fg("text", summary(value)), Math.max(1, inner - 4));
+				parts.forEach((line, index) => {
+					lines.push(`${index ? "    " : `  ${theme.fg("success", "→")} `}${line}`);
+				});
+				lines.push("");
+			}
+			if (lines.length) lines.pop();
+			return [this.guide ?? "", ...lines.map((line) => truncateToWidth(`${prefix} ${line}`, width)), ""];
 		},
 	};
 }
@@ -583,7 +646,7 @@ export function createTranscriptView(
 				const role = failed ? "error" : run.some((tool) => tool.isPartial) ? "warning" : settled;
 				const dot = theme.fg(role, "•");
 				const action = theme.bold(theme.fg("customMessageLabel", verb || (name === "edit" ? "Edit" : "Write")));
-				return ` ${dot} ${action}${verb ? ` ${theme.fg("toolTitle", summary(name))}` : ""}`;
+				return ` ${dot} ${action}${verb && name !== "ask_user_question" ? ` ${theme.fg("toolTitle", summary(name))}` : ""}`;
 			};
 			rows.push(blockGap);
 			if (grouped) {
@@ -694,7 +757,8 @@ export function createTranscriptView(
 				}
 				rows.push(call.row);
 				if (open) {
-					call.details ??= indentedDetails(tool, theme, previews, tui);
+					call.details ??=
+						name === "ask_user_question" ? answeredDetails(tool, theme) : indentedDetails(tool, theme, previews, tui);
 					const details = call.details;
 					details.revision = revision;
 					details.guide = guide.includes("│") ? theme.fg("dim", guide) : guide;
