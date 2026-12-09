@@ -126,4 +126,24 @@ export const PATCHES: Patch[] = [
 			},
 		],
 	},
+	{
+		// aeries0x's PR: Anthropic rejects non-text content on an error tool result,
+		// and Claude's copy of it is text-only, so Pi's canonical copy must be text too.
+		id: "#58 is_error tool_result as text",
+		file: "src/transcript.ts",
+		hunks: [
+			{
+				find: lines(
+					"  const hasImages = message.content.some((block) => block.type === \"image\");",
+					"  if (!hasImages) {",
+				),
+				replace: lines(
+					"  const hasImages = message.content.some((block) => block.type === \"image\");",
+					"  // Anthropic rejects non-text content on an error result, and Claude Code",
+					"  // sends error results as their joined text, so images are dropped here.",
+					"  if (!hasImages || message.isError) {",
+				),
+			},
+		],
+	},
 ];

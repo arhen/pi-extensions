@@ -13,6 +13,7 @@ keyed by the upstream issue it unblocks. No fork, no vendored copy.
 | --- | --- |
 | [#71](https://github.com/earendil-works/pi-claude-code/issues/71) | A tool result with text around an image no longer fails with `lost a text block` and sticks forever. Claude Code may merge or reorder that text; the patch falls back to Pi's own content for that message instead of throwing, and stops a canonical image scale note from claiming the wire copy twice. |
 | [#15](https://github.com/earendil-works/pi-claude-code/pull/15) | Stops `a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block` (400) on tool rounds. Claude Code 2.1.31x marks injected reminders and tool results 5m while Pi adds 1h after them; the patch demotes the later 1h markers, so the request order is legal and the cache stays warm. |
+| [#58](https://github.com/earendil-works/pi-claude-code/pull/58) | Stops `all content must be type text if is_error is true` (400). A failed tool result that carries images is now sent as its joined text, which is what Claude Code sends and what Anthropic accepts; successful results keep their images. |
 
 Before the patch, one such tool result poisons the history: every later request
 in that session fails with
