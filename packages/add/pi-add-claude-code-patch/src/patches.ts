@@ -134,11 +134,11 @@ export const PATCHES: Patch[] = [
 		hunks: [
 			{
 				find: lines(
-					"  const hasImages = message.content.some((block) => block.type === \"image\");",
+					'  const hasImages = message.content.some((block) => block.type === "image");',
 					"  if (!hasImages) {",
 				),
 				replace: lines(
-					"  const hasImages = message.content.some((block) => block.type === \"image\");",
+					'  const hasImages = message.content.some((block) => block.type === "image");',
 					"  // Anthropic rejects non-text content on an error result, and Claude Code",
 					"  // sends error results as their joined text, so images are dropped here.",
 					"  if (!hasImages || message.isError) {",
