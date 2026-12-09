@@ -12,6 +12,7 @@ keyed by the upstream issue it unblocks. No fork, no vendored copy.
 | Issue | Effect |
 | --- | --- |
 | [#71](https://github.com/earendil-works/pi-claude-code/issues/71) | A tool result with text around an image no longer fails with `lost a text block` and sticks forever. Claude Code may merge or reorder that text; the patch falls back to Pi's own content for that message instead of throwing, and stops a canonical image scale note from claiming the wire copy twice. |
+| [#15](https://github.com/earendil-works/pi-claude-code/pull/15) | Stops `a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block` (400) on tool rounds. Claude Code 2.1.31x marks injected reminders and tool results 5m while Pi adds 1h after them; the patch demotes the later 1h markers, so the request order is legal and the cache stays warm. |
 
 Before the patch, one such tool result poisons the history: every later request
 in that session fails with
@@ -34,7 +35,6 @@ relay failure Error: Claude Code request lost a text block in user message N)
   re-patches on the following start.
 
 ## Install
-
 ```bash
 pi install npm:@arhen/pi-add-claude-code-patch
 ```
