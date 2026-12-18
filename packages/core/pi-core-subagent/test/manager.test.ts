@@ -241,6 +241,44 @@ describe("cancel", () => {
 		expect(await waiting).toContain("canceled");
 		expect(m.deliverReply(run.id, "task_1", "late answer")).toBe(false);
 	});
+	test("cancelTask releases a parked awaiter once no live task remains (issue #12)", async () => {
+		const m = makeManager();
+		const { run } = m.createRun({ tasks: [{ id: "x", agent: "a", task: "t1" }] }, stubCtx);
+		const waiting = m.awaitRun(run.id);
+		expect(m.cancelTask(run.id, "x")).toBe(true);
+		const settled = await waiting;
+		expect(settled?.run?.status).toBe("aborted");
+	});
+	test("an aborted signal ends a parked await without claiming the run stopped (issue #12)", async () => {
+		const m = makeManager();
+		const { run } = m.createRun({ tasks: [{ agent: "a", task: "t1" }] }, stubCtx);
+		const ac = new AbortController();
+		const waiting = m.awaitRun(run.id, undefined, ac.signal);
+		ac.abort();
+		const settled = await waiting;
+		expect(settled?.interrupted).toBe(true);
+		expect(["completed", "failed", "aborted"]).not.toContain(settled?.run?.status);
+		const parked = (m as unknown as { parked: Map<string, Set<unknown>> }).parked;
+		expect(parked.get(run.id)?.size ?? 0).toBe(0);
+	});
+	test("an already-aborted signal returns immediately instead of parking", async () => {
+		const m = makeManager();
+		const { run } = m.createRun({ tasks: [{ agent: "a", task: "t1" }] }, stubCtx);
+		const settled = await m.awaitRun(run.id, undefined, AbortSignal.abort());
+		expect(settled?.interrupted).toBe(true);
+		expect(settled?.run?.id).toBe(run.id);
+	});
+});
+
+describe("interruptibility wiring (issue #12)", () => {
+	const src = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+	test("both wait loops hand the host abort signal to awaitRun", () => {
+		expect(src).toMatch(/manager\.awaitRun\(runId, timeoutMs, signal\)/);
+		expect(src).toMatch(/manager\.awaitRun\(details\.run\.id, undefined, signal\)/);
+	});
+	test("an interrupted wait appends the warning to the tool result", () => {
+		expect(src).toMatch(/awaited\.interrupted \? interruptNotice\(run\)/);
+	});
 });
 
 describe("tool precedence (issue #3)", () => {

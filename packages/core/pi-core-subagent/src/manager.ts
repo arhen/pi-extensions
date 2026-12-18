@@ -1310,6 +1310,14 @@ export class SubagentManager {
 		this.mailboxes.close(`${runId}:${taskId}`);
 		if (ctx) this.widget.flush(run, ctx);
 		this.emit("subagent:task-aborted", { runId, taskId });
+		if (run.tasks.every((t) => TERMINAL.includes(t.status))) {
+			run.status = "aborted";
+			run.endedAt = Date.now();
+			this.settleRun(runId, run);
+			this.runControllers.delete(runId);
+			this.emit("subagent:run-completed", { runId, status: "aborted", run: cloneRun(run) });
+			if (ctx) this.persist(ctx);
+		}
 		return true;
 	}
 
@@ -1393,15 +1401,20 @@ export class SubagentManager {
 	awaitRun(
 		runId: string,
 		timeoutMs?: number,
-	): Promise<{ run: RunSnapshot | undefined; intercom: ParkedMsg[] } | undefined> {
+		signal?: AbortSignal,
+	): Promise<{ run: RunSnapshot | undefined; intercom: ParkedMsg[]; interrupted?: boolean } | undefined> {
 		const run = this.runs.get(runId);
 		if (!run) return Promise.resolve(undefined);
 		let entry: { msgs: ParkedMsg[]; wake: () => void } | undefined;
+		let waiter: ((r: RunSnapshot | undefined) => void) | undefined;
+		let leftEarly = false;
 		const finish = (): void => {
 			const parked = this.parked.get(runId);
-			if (!parked || !entry) return;
-			parked.delete(entry);
-			if (parked.size === 0) this.parked.delete(runId);
+			if (parked && entry) {
+				parked.delete(entry);
+				if (parked.size === 0) this.parked.delete(runId);
+			}
+			if (waiter) this.settleWaiters.get(runId)?.delete(waiter);
 		};
 		if (TERMINAL.includes(run.status)) {
 			run.awaited = true;
@@ -1409,9 +1422,13 @@ export class SubagentManager {
 			return Promise.resolve({ run: cloneRun(run), intercom: [] });
 		}
 		const msgs: ParkedMsg[] = [];
+		if (signal?.aborted) {
+			const live = this.runs.get(runId);
+			return Promise.resolve(live ? { run: cloneRun(live), intercom: msgs, interrupted: true } : undefined);
+		}
 		const settled = new Promise<RunSnapshot | undefined>((resolve) => {
-			const waiter = (r: RunSnapshot) => {
-				this.settleWaiters.get(runId)?.delete(waiter);
+			waiter = (r: RunSnapshot | undefined) => {
+				if (waiter) this.settleWaiters.get(runId)?.delete(waiter);
 				resolve(r);
 			};
 			let waiters = this.settleWaiters.get(runId);
@@ -1421,7 +1438,7 @@ export class SubagentManager {
 			}
 			waiters.add(waiter);
 
-			entry = { msgs, wake: () => waiter(cloneRun(run)) };
+			entry = { msgs, wake: () => waiter?.(cloneRun(run)) };
 			let parked = this.parked.get(runId);
 			if (!parked) {
 				parked = new Set();
@@ -1429,33 +1446,45 @@ export class SubagentManager {
 			}
 			parked.add(entry);
 		});
-		if (timeoutMs !== undefined && timeoutMs > 0) {
-			let timedOut = false;
-			return Promise.race([
+		const gone = (interrupted: boolean) => {
+			const live = this.runs.get(runId);
+			return live ? { run: cloneRun(live), intercom: msgs, ...(interrupted ? { interrupted: true } : {}) } : undefined;
+		};
+		const races: Promise<{ run: RunSnapshot | undefined; intercom: ParkedMsg[]; interrupted?: boolean } | undefined>[] =
+			[
 				settled.then((r) => {
+					if (leftEarly) return { run: r, intercom: msgs };
 					finish();
-
-					if (!timedOut) {
-						run.awaited = true;
-						if (r && TERMINAL.includes(r.status)) run.completionAwaited = true;
-					}
+					run.awaited = true;
+					if (r && TERMINAL.includes(r.status)) run.completionAwaited = true;
 					return { run: r, intercom: msgs };
 				}),
-				new Promise<{ run: RunSnapshot | undefined; intercom: ParkedMsg[] } | undefined>((resolve) => {
+			];
+		if (timeoutMs !== undefined && timeoutMs > 0) {
+			races.push(
+				new Promise((resolve) => {
 					const timer = setTimeout(() => {
-						timedOut = true;
+						leftEarly = true;
 						finish();
-						resolve(this.runs.get(runId) ? { run: cloneRun(this.runs.get(runId)!), intercom: msgs } : undefined);
+						resolve(gone(false));
 					}, timeoutMs);
 					settled.then(() => clearTimeout(timer));
 				}),
-			]);
+			);
 		}
-		return settled.then((r) => {
-			finish();
-			run.awaited = true;
-			if (r && TERMINAL.includes(r.status)) run.completionAwaited = true;
-			return { run: r, intercom: msgs };
-		});
+		if (signal) {
+			races.push(
+				new Promise((resolve) => {
+					const onAbort = () => {
+						leftEarly = true;
+						finish();
+						resolve(gone(true));
+					};
+					signal.addEventListener("abort", onAbort, { once: true });
+					settled.then(() => signal.removeEventListener("abort", onAbort));
+				}),
+			);
+		}
+		return races.length === 1 ? races[0]! : Promise.race(races);
 	}
 }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { compactLines, makeSummary, SubagentsWidget, taskLine } from "../src/format.ts";
+import { compactLines, interruptNotice, makeSummary, SubagentsWidget, taskLine } from "../src/format.ts";
 import type { RunSnapshot, TaskSnapshot, UsageStats } from "../src/types.ts";
 
 const plain = { fg: (_c: string, s: string) => s } as unknown as Theme;
@@ -35,6 +35,21 @@ function run(tasks: TaskSnapshot[]): RunSnapshot {
 		aggregateUsage: usage,
 	};
 }
+
+describe("interruptNotice (issue #12)", () => {
+	test("a still-live run is named, with both levers", () => {
+		const out = interruptNotice(run([task({ id: "task_1", status: "running" }), task({ id: "task_2" })]));
+		expect(out).toContain("WAIT INTERRUPTED");
+		expect(out).toContain("run_x did NOT stop");
+		expect(out).toContain("1 task(s) still running");
+		expect(out).toContain('subagent_cancel({ runId: "run_x" })');
+		expect(out).toContain("/subagents peek");
+	});
+
+	test("a run that really stopped gets no warning", () => {
+		expect(interruptNotice(run([task({ id: "task_1" })]))).toBe("");
+	});
+});
 
 describe("makeSummary merge safety", () => {
 	test("sibling branches touching the same file raise a conflict warning", () => {

@@ -309,6 +309,13 @@ function worktreeLine(task: TaskSnapshot, siblings?: TaskSnapshot[]): string {
 export function makeSummary(run: RunSnapshot): string {
 	return makeSummaryWithCoverage(run).text;
 }
+
+/** The wait ended, the run did not: say so, or silence reads as "I stopped it" while the children keep acting. */
+export function interruptNotice(run: RunSnapshot): string {
+	const live = run.tasks.filter((task) => !TERMINAL.includes(task.status)).length;
+	if (live === 0) return "";
+	return `\n\nWAIT INTERRUPTED — run ${run.id} did NOT stop: ${live} task(s) still running and may keep acting. Stop them with subagent_cancel({ runId: "${run.id}" }) once this turn resumes, or /subagents peek then x on a task.`;
+}
 export function makeSummaryWithCoverage(run: RunSnapshot): { text: string; coveredTaskIds: Set<string> } {
 	const succeeded = run.tasks.filter((t) => t.status === "completed").length;
 	const failed = run.tasks.filter((t) => t.status === "failed").length;

@@ -9,6 +9,7 @@ import type { TSchema } from "typebox";
 import {
 	compactLines,
 	formatUsage,
+	interruptNotice,
 	makeResultWithCoverage,
 	makeSummaryWithCoverage,
 	renderModelCatalog,
@@ -317,18 +318,23 @@ export default function (pi: ExtensionAPI) {
 		],
 		parameters: SubagentParams,
 		executionMode: "parallel",
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const typed = params as SubagentParamsShape;
 			const details = manager.startInBackground(typed, ctx);
 			if (typed.autoAwait) {
 				let run = details.run;
+				let interrupted = false;
 
 				const intercom: ParkedMsg[] = [];
 				while (!TERMINAL.includes(run.status)) {
-					const awaited = await manager.awaitRun(details.run.id);
+					const awaited = await manager.awaitRun(details.run.id, undefined, signal);
 					if (!awaited) break;
 					if (awaited.run) run = awaited.run;
 					intercom.push(...awaited.intercom);
+					if (awaited.interrupted) {
+						interrupted = true;
+						break;
+					}
 					if (awaited.intercom.some((m) => m.kind === "ask")) break;
 				}
 
@@ -349,6 +355,7 @@ export default function (pi: ExtensionAPI) {
 								)
 								.join("\n")}\nAnswer each, then await_subagent again for the result.`
 						: "",
+					interrupted ? interruptNotice(run) : "",
 				]
 					.filter(Boolean)
 					.join("\n");
@@ -475,9 +482,9 @@ export default function (pi: ExtensionAPI) {
 		description:
 			"Block until a run finishes (or timeoutMs elapses). Only when you have your own work to sync; otherwise end your turn. Child messages that arrive while parked wake the wait and are returned.",
 		parameters: AwaitParam,
-		async execute(_id, params) {
+		async execute(_id, params, signal) {
 			const { runId, timeoutMs } = params as { runId: string; timeoutMs?: number };
-			const awaited = await manager.awaitRun(runId, timeoutMs);
+			const awaited = await manager.awaitRun(runId, timeoutMs, signal);
 			if (!awaited) return { content: [{ type: "text", text: `Unknown runId: ${runId}` }], isError: true, details: {} };
 			const { run, intercom } = awaited;
 			if (!run) return { content: [{ type: "text", text: `Unknown runId: ${runId}` }], isError: true, details: {} };
@@ -485,7 +492,8 @@ export default function (pi: ExtensionAPI) {
 			manager.markAwaitCoverage(run, summary.coveredTaskIds);
 			const heard = unreportedIntercom(run, intercom, summary.coveredTaskIds);
 			const intercomText = heard.length > 0 ? `\n\nIntercom while waiting:\n${heard.map(intercomLine).join("\n")}` : "";
-			return { content: [{ type: "text", text: summary.text + intercomText }], details: { run } };
+			const interrupted = awaited.interrupted ? interruptNotice(run) : "";
+			return { content: [{ type: "text", text: summary.text + intercomText + interrupted }], details: { run } };
 		},
 	});
 
