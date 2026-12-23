@@ -48,9 +48,10 @@ export const PATCHES: Patch[] = [
 		],
 	},
 	{
-		// arhen's unmerged PR: Claude Code 2.1.31x marks injected reminders and tool
-		// results 5m, Pi adds 1h after them, Anthropic rejects the order on every
-		// tool round. Demotes the later 1h markers instead of dropping the cache.
+		// arhen's unmerged PR: Claude Code still emits default (5m) markers on
+		// tools/system/reminders while Pi adds 1h later, and Anthropic rejects that
+		// order (seen on Claude Code 2.1.337: messages.2.content.0). Demote the
+		// later 1h markers instead of dropping the cache.
 		id: "#15 cache_control ttl order",
 		file: "src/claude-cli.ts",
 		hunks: [
@@ -66,6 +67,8 @@ export const PATCHES: Patch[] = [
 					"    if (!Array.isArray(blocks)) return;",
 					"    for (const block of blocks) {",
 					'      if (!block || typeof block !== "object") continue;',
+					"      // A tool_result may carry its own blocks with markers.",
+					"      visit((block as Record<string, unknown>).content);",
 					"      const cache = (block as Record<string, unknown>).cache_control as Record<string, unknown> | undefined;",
 					'      if (!cache || cache.type !== "ephemeral") continue;',
 					'      if (cache.ttl === "1h") {',
