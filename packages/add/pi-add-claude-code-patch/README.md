@@ -12,10 +12,12 @@ keyed by the upstream issue it unblocks. No fork, no vendored copy.
 | Issue | Effect |
 | --- | --- |
 | [#71](https://github.com/earendil-works/pi-claude-code/issues/71) | A tool result with text around an image no longer fails with `lost a text block` and sticks forever. Claude Code may merge or reorder that text; the patch falls back to Pi's own content for that message instead of throwing. The image scale note fix landed upstream in #68, so that hunk is gone. |
-| [#15](https://github.com/earendil-works/pi-claude-code/pull/15) | Stops `a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block` (400) on tool rounds. Claude Code 2.1.31x marks injected reminders and tool results 5m while Pi adds 1h after them; the patch demotes the later 1h markers, so the request order is legal and the cache stays warm. |
 
 Fixed upstream in #68 (image scale note, image removal) and #85 (#58, error tool
-results as text); those patches are removed from this package.
+results as text); those patches are removed from this package. The #15 ttl-order
+patch is gone too: upstream now strips Claude Code's message markers before
+setting its own 1h ones, and Claude Code 2.1.337 no longer emits 5m on the main
+request.
 
 Before the patch, one such tool result poisons the history: every later request
 in that session fails with
