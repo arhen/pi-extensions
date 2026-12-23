@@ -65,6 +65,25 @@ describe("applyPatches", () => {
 		expect(readFileSync(join(root, "src/target.ts"), "utf8")).not.toContain("2 + 0");
 	});
 
+	test("writes nothing when any hunk of a patch drifted", () => {
+		const root = fixture();
+		writeFileSync(join(root, "src/target.ts"), "keep\n  const a = 1;\n  const b = 3;\n");
+		const results = applyPatches(root, [
+			{
+				id: "#3",
+				file: "src/target.ts",
+				hunks: [
+					{ find: "  const a = 1;", replace: "  const [a] = [1];" },
+					{ find: "  const b = 4;", replace: "  const b = 4 + 0;" },
+				],
+			},
+		]);
+
+		expect(results[0]?.missing).toEqual(["const b = 4;"]);
+		expect(results[0]?.applied).toEqual([]);
+		expect(readFileSync(join(root, "src/target.ts"), "utf8")).toBe("keep\n  const a = 1;\n  const b = 3;\n");
+	});
+
 	test("reports a missing file without throwing", () => {
 		const root = temp();
 		expect(applyPatches(root, patches)[0]?.missing).toEqual(["src/target.ts"]);

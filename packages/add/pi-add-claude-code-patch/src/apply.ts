@@ -49,6 +49,12 @@ function applyPatch(root: string, patch: Patch): PatchResult {
 		result.missing.push(firstLine(hunk.find));
 	}
 
-	if (result.applied.length > 0) writeFileSync(path, source);
+	// All or nothing: a half-applied patch (call site rewritten, definition
+	// drifted away) would break the provider instead of just skipping the fix.
+	if (result.missing.length > 0) {
+		result.applied = [];
+	} else if (result.applied.length > 0) {
+		writeFileSync(path, source);
+	}
 	return result;
 }

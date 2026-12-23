@@ -23,26 +23,12 @@ const lines = (...text: string[]): string => text.join("\n");
 
 export const PATCHES: Patch[] = [
 	{
-		// Emalincic's shape: a tool result whose own text after an image is the
-		// scale note, plus gvkhosla's: Claude Code merges text around images, so
-		// the in-order type match runs out of blocks. Both brick the session.
+		// gvkhosla's shape: Claude Code merges text around images, so the in-order
+		// type match runs out of blocks and bricks the session. Upstream now keeps
+		// Pi's own image scale note (#68), so only the alignment fallback remains.
 		id: "#71 lost a text/image block",
 		file: "src/claude-cli.ts",
 		hunks: [
-			{
-				find: "  for (const block of canonical) {",
-				replace: "  for (const [position, block] of canonical.entries()) {",
-			},
-			{
-				find: "      if (isImageScaleNote(wire[cursor])) output.push(withoutCacheControl(wire[cursor++]));",
-				replace: lines(
-					"      // A tool (e.g. html_preview) may already carry the note in Pi's history;",
-					"      // then the canonical note claims the wire copy itself.",
-					"      if (isImageScaleNote(wire[cursor]) && !isImageScaleNote(canonical[position + 1])) {",
-					"        output.push(withoutCacheControl(wire[cursor++]));",
-					"      }",
-				),
-			},
 			{
 				// biome-ignore lint/suspicious/noTemplateCurlyInString: literal provider source
 				find: "    const content = alignCanonicalContent(canonical[index]!.message.content, wire, `user message ${index}`);",
@@ -69,22 +55,8 @@ export const PATCHES: Patch[] = [
 		file: "src/claude-cli.ts",
 		hunks: [
 			{
-				find: lines(
-					"  const last = system.at(-1);",
-					'  if (last && typeof last === "object") {',
-					'    (last as Record<string, unknown>).cache_control = { type: "ephemeral", ttl: "1h" };',
-					"  }",
-					"}",
-					"",
-					"export function rewriteInitialRequest(",
-				),
+				find: "export function rewriteInitialRequest(",
 				replace: lines(
-					"  const last = system.at(-1);",
-					'  if (last && typeof last === "object") {',
-					'    (last as Record<string, unknown>).cache_control = { type: "ephemeral", ttl: "1h" };',
-					"  }",
-					"}",
-					"",
 					"function enforceCacheTtlOrder(payload: { tools?: unknown; system?: unknown; messages?: NativeRequestMessage[] }): void {",
 					"  // Anthropic rejects a 1h breakpoint that follows a 5m one, and Claude Code",
 					"  // (2.1.31x) places 5m breakpoints on injected system messages and tool",
@@ -122,26 +94,6 @@ export const PATCHES: Patch[] = [
 					"",
 					"  enforceCacheTtlOrder(payload);",
 					"  return Buffer.from(JSON.stringify(payload));",
-				),
-			},
-		],
-	},
-	{
-		// aeries0x's PR: Anthropic rejects non-text content on an error tool result,
-		// and Claude's copy of it is text-only, so Pi's canonical copy must be text too.
-		id: "#58 is_error tool_result as text",
-		file: "src/transcript.ts",
-		hunks: [
-			{
-				find: lines(
-					'  const hasImages = message.content.some((block) => block.type === "image");',
-					"  if (!hasImages) {",
-				),
-				replace: lines(
-					'  const hasImages = message.content.some((block) => block.type === "image");',
-					"  // Anthropic rejects non-text content on an error result, and Claude Code",
-					"  // sends error results as their joined text, so images are dropped here.",
-					"  if (!hasImages || message.isError) {",
 				),
 			},
 		],
