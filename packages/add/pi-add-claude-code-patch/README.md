@@ -12,6 +12,7 @@ keyed by the upstream issue it unblocks. No fork, no vendored copy.
 | Issue | Effect |
 | --- | --- |
 | [#71](https://github.com/earendil-works/pi-claude-code/issues/71) | A tool result with text around an image no longer fails with `lost a text block` and sticks forever. Claude Code may merge or reorder that text; the patch falls back to Pi's own content for that message instead of throwing. The image scale note fix landed upstream in #68, so that hunk is gone. |
+| (new) Claude Code trims leading messages | Stops `Claude Code request is missing its initial user message` once Claude Code trims the oldest messages to fit its model window ("snip"). The patch matches the wire's tool_use ids back to Pi's frames, restores canonical content for the surviving suffix, and leaves the trimming alone. |
 | [#15](https://github.com/earendil-works/pi-claude-code/pull/15) | Stops `a ttl='1h' cache_control block must not come after a ttl='5m' cache_control block` (400) on tool rounds. Still reproduces on Claude Code 2.1.337 (`messages.2.content.0` 1h after an earlier 5m); the patch walks `tools`, `system` and `messages` (including nested tool_result blocks) and demotes the later 1h markers, so the request order is legal and the cache stays warm. |
 
 Fixed upstream in #68 (image scale note, image removal) and #85 (#58, error tool
