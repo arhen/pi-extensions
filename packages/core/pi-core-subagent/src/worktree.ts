@@ -11,6 +11,7 @@ export interface Worktree {
 }
 
 const BRANCH_PREFIX = "subagents/";
+const RUN_ID = /^run_[a-z0-9]+(?:_[a-z0-9]+)*$/;
 
 const COMMIT_CONFIG = ["-c", "commit.gpgsign=false", "-c", "user.name=pi subagent", "-c", "user.email=subagent@local"];
 const GIT_TIMEOUT_MS = 120_000;
@@ -204,6 +205,22 @@ function isCheckedOut(root: string, branch: string): boolean {
 	return branches === undefined || branches.includes(branch);
 }
 
+function ownedBranchSuffix(branch: string): string | undefined {
+	if (!branch.startsWith(BRANCH_PREFIX)) return undefined;
+	const rest = branch.slice(BRANCH_PREFIX.length);
+	const slash = rest.indexOf("/");
+	if (slash <= 0 || slash >= rest.length - 1) return undefined;
+	if (!RUN_ID.test(rest.slice(0, slash))) return undefined;
+	if (
+		rest
+			.slice(slash + 1)
+			.split("/")
+			.some((part) => part === "" || part === "." || part === "..")
+	)
+		return undefined;
+	return rest;
+}
+
 export function cleanupMerged(root: string, opts: { skipBranches?: Set<string>; target?: string } = {}): number {
 	root = realpathSync(root);
 	const target = opts.target ?? "HEAD";
@@ -213,10 +230,11 @@ export function cleanupMerged(root: string, opts: { skipBranches?: Set<string>; 
 	let cleaned = 0;
 	const container = subagentsDir(root);
 	for (const branch of merged) {
-		if (!branch.startsWith(BRANCH_PREFIX) || !container) continue;
+		const suffix = ownedBranchSuffix(branch);
+		if (!suffix || !container) continue;
 		if (opts.skipBranches?.has(branch)) continue;
 		if (isCheckedOut(root, branch)) continue;
-		const path = join(container, branch.slice(BRANCH_PREFIX.length));
+		const path = join(container, suffix);
 		if (existsSync(path) && ownerAlive(path)) continue;
 
 		if (!gitOk(root, ["branch", "-d", branch])) continue;

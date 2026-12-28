@@ -135,6 +135,48 @@ describe("worktree", () => {
 		expect(git(["branch", "--list", wt.branch])).toBe("");
 	});
 
+	test("cleanupMerged only deletes branches with generated task names", () => {
+		const root = mkdtempSync(join(tmpdir(), "wt-owned-"));
+		const g = (args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+		g(["init", "-q", "-b", "main"]);
+		g(["config", "user.name", "test"]);
+		g(["config", "user.email", "test@local"]);
+		g(["config", "commit.gpgsign", "false"]);
+		writeFileSync(join(root, "a.txt"), "hello\n");
+		g(["add", "-A"]);
+		g(["commit", "-qm", "init"]);
+
+		const genuine = createWorktree(root, "run_owned_task", "task_1")!;
+		writeFileSync(join(genuine.path, "owned.txt"), "work\n");
+		commitWorktree(genuine, "work");
+		g(["merge", "--no-ff", genuine.branch, "-m", "merge"]);
+		removeWorktree(genuine);
+
+		const branches = [
+			"subagents/notes",
+			"subagents/manual/keep",
+			"subagents/run_example/task_1",
+			"subagents/run_legacy_task/legacy.task",
+			"feature/keep",
+		];
+		for (const branch of branches) g(["branch", branch]);
+		const checked = join(root, ".git", "checked-wt");
+		g(["worktree", "add", checked, "subagents/notes"]);
+
+		const cleaned = cleanupMerged(root, {
+			skipBranches: new Set(["subagents/run_example/task_1"]),
+		});
+		expect(cleaned).toBe(2);
+		expect(g(["branch", "--list", genuine.branch])).toBe("");
+		expect(g(["branch", "--list", "subagents/run_legacy_task/legacy.task"])).toBe("");
+		for (const branch of branches) {
+			if (branch === "subagents/run_legacy_task/legacy.task") continue;
+			expect(g(["branch", "--list", branch]).replace(/^\+ /, "")).toBe(branch);
+		}
+		g(["worktree", "remove", "--force", checked]);
+		rmSync(root, { recursive: true, force: true });
+	});
+
 	test("commitWorktree: untracked node_modules symlink alone is not a commit", () => {
 		const wt = createWorktree(repo, "run_8", "task_8")!;
 		symlinkSync(join(repo, "a.txt"), join(wt.path, "node_modules"));
