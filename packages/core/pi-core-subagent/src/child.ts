@@ -1,7 +1,7 @@
-import { StringEnum } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { MailboxMessage } from "./mailbox.ts";
+import { StringEnum } from "./string-enum.ts";
 
 export const CHILD_TALK_TOOLS = ["ask_parent", "notify_parent", "send_agent_message", "poll_agent_messages"] as const;
 

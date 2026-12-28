@@ -88,8 +88,10 @@ describe("native exposure modes at runtime", () => {
 
 		expect(h.session.systemPrompt).not.toContain("Define and delegate");
 		expect(h.session.systemPrompt).not.toContain("Check progress of a subagent run");
-		// Guardrail guidelines survive hidden declarations.
-		expect(h.session.systemPrompt).toContain("read-only by default");
+		// Pi 1.9+ carries hidden tools' guidelines with their codemode declarations instead of the prompt rules.
+		const subagent = h.session.getAllTools().find((tool) => tool.name === "subagent");
+		expect(subagent?.exposure).toBe("deferred");
+		expect(subagent?.promptGuidelines?.join("\n")).toContain("read-only by default");
 	}, 60_000);
 
 	test("codemode discovery, namespace instructions and nested validation run in the real sandbox", async () => {

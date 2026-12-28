@@ -11,7 +11,6 @@
 
 import { readFile } from "node:fs/promises";
 import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, getMarkdownTheme, withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { Key, Text } from "@earendil-works/pi-tui";
@@ -44,6 +43,7 @@ import {
 	selectableModels,
 	supportedThinkingLevels,
 } from "./models.ts";
+import { StringEnum } from "./string-enum.ts";
 import { PlanViewer } from "./viewer.ts";
 
 type PrepareStatus = "unconfigured" | "dependency-missing" | "model-unavailable" | "ready";

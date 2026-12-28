@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 
-import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
+import { StringEnum } from "./string-enum.ts";
 import { isUsageLimitError, nextUsageRetry, normalizeUsageRetry, type UsageRetry } from "./usage-retry.ts";
 
 const STATE_TYPE = "goal";

@@ -77,7 +77,7 @@ export class PlanViewer implements Component {
 		return Math.max(1, overlayHeight - this.reservedLines());
 	}
 
-	private bodyLines(width: number): string[] {
+	private bodyLines(width: number): readonly string[] {
 		if (this.options.content === null) return [this.options.theme.fg("error", "Plan file is not readable.")];
 		if (!this.markdown) this.markdown = new Markdown(this.options.content, 0, 0, this.options.markdownTheme);
 		const lines = this.markdown.render(Math.max(1, width));

@@ -262,10 +262,14 @@ describe("captured Gruvbox Material theme", () => {
 		`real Pi ${hostVersion ?? "1.0+"} schema, validator, loader, and HTML export resolution`,
 		async () => {
 			const directory = join(currentHost!, "dist/modes/interactive/theme");
-			const schema = JSON.parse(readFileSync(join(directory, "theme-schema.json"), "utf8"));
+			const schemaPath = join(directory, "theme-schema.json");
+			const legacySchema = existsSync(schemaPath);
+			const validation = await import(
+				pathToFileURL(join(directory, legacySchema ? "theme-json.js" : "theme-schema.js")).href
+			);
+			const schema = legacySchema ? JSON.parse(readFileSync(schemaPath, "utf8")) : validation.ThemeJsonSchema;
 			expect(Object.keys(schema.properties.colors.properties).sort()).toEqual(Object.keys(theme.colors).sort());
 			const api = await import(pathToFileURL(join(directory, "theme.js")).href);
-			const validation = await import(pathToFileURL(join(directory, "theme-json.js")).href);
 			api.setThemeJsonValidator(validation.validateThemeJson);
 			expect(() => validation.validateThemeJson("senja", theme)).not.toThrow();
 			const loaded = api.loadThemeFromPath(themePath, "truecolor");

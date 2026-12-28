@@ -1,6 +1,7 @@
-import { type ModelThinkingLevel, StringEnum } from "@earendil-works/pi-ai";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { type Static, Type } from "typebox";
 import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY } from "./manager.ts";
+import { StringEnum } from "./string-enum.ts";
 
 /** Schema vocabulary; per-model supported levels come from pi-ai. */
 const THINKING_LEVELS = [

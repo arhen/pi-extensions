@@ -36,7 +36,7 @@ test("one native targeted lookup returns the spawn signature, not every helper",
 	expect(result).toContain("autoAwait");
 	expect(result).not.toContain("function subagent_status");
 	expect(result).not.toContain("function resume_subagent");
-	expect(h.session.systemPrompt).toContain(CODEMODE_DISCOVERY_GUIDELINE);
+	expect(result).toContain(CODEMODE_DISCOVERY_GUIDELINE);
 });
 
 test("targeted lookup cannot reveal an inactive spawn tool", async () => {

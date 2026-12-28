@@ -309,7 +309,7 @@ export function createSessionView(opts: SessionViewOptions) {
 		cache.seq = seq;
 		if (changed || streamed || cache.width !== width || (opts.renderer && cache.live())) {
 			const previous = cache.lines.length;
-			cache.lines = cache.root.render(width);
+			cache.lines = [...cache.root.render(width)];
 			if (fromBottom > 0 && previous) fromBottom += Math.max(0, cache.lines.length - previous);
 			cache.size = size;
 			cache.width = width;
@@ -451,7 +451,7 @@ export function createSessionView(opts: SessionViewOptions) {
 			if (event.y < layout.head + layout.pad || y >= layout.end || y < 0) return undefined;
 			const before = cache.lines.length;
 			if (!cache.root.handleMouse({ ...event, y, height: before })) return undefined;
-			cache.lines = cache.root.render(layout.width);
+			cache.lines = [...cache.root.render(layout.width)];
 			// Keep the clicked line under the pointer as the block grows or shrinks.
 			fromBottom = Math.max(0, fromBottom + cache.lines.length - before);
 			tui.requestRender();
