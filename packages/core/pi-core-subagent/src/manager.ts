@@ -31,7 +31,7 @@ import {
 	lastAssistantFailure,
 	updateUsageFromMessage,
 } from "./outcome.ts";
-import type { ChildTranscriptState } from "./peek.ts";
+import type { ChildTranscriptState, FirstTokens } from "./peek.ts";
 import { RunWidget } from "./run-widget.ts";
 import {
 	clampResumeThinking,
@@ -41,7 +41,7 @@ import {
 	validateThinking,
 } from "./runtime.ts";
 import type { SubagentParamsShape, TaskInput } from "./schemas.ts";
-import { transcriptRenderer } from "./session-view.ts";
+import { MAX_SAMPLES, transcriptRenderer } from "./session-view.ts";
 import {
 	MAX_TASKS,
 	type ParkedMsg,
@@ -120,6 +120,7 @@ export class SubagentManager {
 	private settleWaiters = new Map<string, Set<(run: RunSnapshot) => void>>();
 	private pendingReplies = new Map<string, PendingReply>();
 	readonly transcripts = new WeakMap<TaskSnapshot, ChildTranscriptState>();
+	readonly firstTokens = new WeakMap<TaskSnapshot, FirstTokens>();
 	private liveChildren = new Map<
 		string,
 		{ abort: () => void; dispose: () => void; steer: (message: string) => void }
@@ -431,6 +432,17 @@ export class SubagentManager {
 		onUpdate: ((partial: any) => void) | undefined,
 		state: ChildEventState,
 	): void {
+		if (event.type === "turn_start") {
+			const waits = this.firstTokens.get(task)?.waits ?? [];
+			this.firstTokens.set(task, { turnStart: Date.now(), waits });
+		} else if (event.type === "message_update" && /^(text|thinking|toolcall)_/.test(event.assistantMessageEvent.type)) {
+			const first = this.firstTokens.get(task);
+			if (first?.turnStart) {
+				first.waits.push(Date.now() - first.turnStart);
+				if (first.waits.length > MAX_SAMPLES) first.waits.shift();
+				first.turnStart = 0;
+			}
+		}
 		const view = this.transcripts.get(task);
 		if (view) {
 			const start = (id: string) => {

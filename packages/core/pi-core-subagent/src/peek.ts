@@ -14,6 +14,12 @@ export interface ChildTranscriptState {
 	revision: number;
 }
 
+/** When the child's turn under way began, and how long its earlier turns waited for the first token. */
+export interface FirstTokens {
+	turnStart: number;
+	waits: number[];
+}
+
 export interface PeekTask {
 	runId: string;
 	taskId: string;
@@ -22,6 +28,8 @@ export interface PeekTask {
 	running: boolean;
 	sessionFile?: string;
 	transcript?: ChildTranscriptState;
+	firstTokens?: FirstTokens;
+	branch?: string;
 	line: string;
 	thinking?: string;
 	startedAt?: number;

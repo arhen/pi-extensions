@@ -68,6 +68,15 @@ export function repoRoot(cwd: string): string | undefined {
 	}
 }
 
+/** "detached" for a detached head, undefined outside a repository. */
+export function currentBranch(cwd: string): string | undefined {
+	try {
+		return git(cwd, ["branch", "--show-current"]) || "detached";
+	} catch {
+		return undefined;
+	}
+}
+
 export function createWorktree(cwd: string, runId: string, taskId: string, baseRef?: string): Worktree | undefined {
 	const root = repoRoot(cwd);
 	if (!root) return undefined;

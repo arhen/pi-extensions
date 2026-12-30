@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -267,6 +268,79 @@ test("empty leader editor: ↓ enters the widget rows, enter opens, esc leaves",
 	else process.env.PI_CODING_AGENT_DIR = previousDir;
 });
 
+test("the session view's footer says what the leader's does: branch, cache, account and speed", () => {
+	const dir = mkdtempSync(join(tmpdir(), "subagent-footer-"));
+	dirs.push(dir);
+	execFileSync("git", ["init", "-q", "-b", "topic", dir]);
+	const file = join(dir, "child.jsonl");
+	const at = Date.parse("2026-01-01T00:00:00.000Z");
+	const line = (entry: object) =>
+		`${JSON.stringify({ id: "x", parentId: null, timestamp: new Date(at).toISOString(), ...entry })}\n`;
+	const reply = (output: number, cacheRead: number, took: number) =>
+		line({
+			type: "message",
+			message: {
+				role: "assistant",
+				provider: "prov",
+				model: "mod-1",
+				usage: {
+					input: 100,
+					output,
+					cacheRead,
+					cacheWrite: 0,
+					totalTokens: 100 + output + cacheRead,
+					cost: { total: 0.004 },
+				},
+				content: [{ type: "text", text: "ok" }],
+				stopReason: "stop",
+				timestamp: at - took,
+			},
+		});
+	writeFileSync(file, line({ type: "session", version: 3, cwd: dir }) + reply(200, 100, 2000) + reply(120, 900, 1000));
+	const task: PeekTask = {
+		runId: "r",
+		taskId: "a",
+		agent: "alpha",
+		status: "running",
+		running: true,
+		sessionFile: file,
+		line: "",
+	};
+	const view = createSessionView({
+		tui: { terminal: { rows: 30, columns: 200 }, requestRender: () => {} } as any,
+		theme: plain,
+		keybindings: keybindings as any,
+		contextWindow: () => 100_000,
+		subscription: (provider) => provider === "prov",
+		getTasks: () => [task],
+		startTask: { runId: "r", taskId: "a" },
+		leaderBusy: () => false,
+		hideThinking: false,
+		send: () => "sent",
+		close: () => {},
+	});
+	const footer = (width = 200) => view.render(width).slice(-2).map(strip);
+	try {
+		expect(footer()[0]).toContain(" branch topic ");
+		expect(footer()[1]).toStartWith("in ↑200 | out ↓320 | cache hit 90.0% | cost $0.008 (sub) | eff 110 t/s ");
+		expect(footer()[1]).toEndWith("1.1% ▪ 1.1k/100k");
+		task.firstTokens = { turnStart: 0, waits: [3000, 3600, 9000] };
+		expect(footer()[1]).toContain("eff 110 t/s | 3,6s ttft");
+		// Where it is narrow the usage goes and the speed and the context stay.
+		expect(footer(72)[1]).toMatch(/^eff 110 t\/s \| 3,6s ttft .*1\.1k\/100k$/);
+
+		appendFileSync(
+			file,
+			line({ type: "model_change", provider: "prov", modelId: "mod-2" }) + line({ type: "compaction", summary: "s" }),
+		);
+		expect(footer()[1]).toContain("out ↓320");
+		expect(footer()[1]).not.toContain("t/s");
+		expect(footer()[1]).not.toContain("100k");
+	} finally {
+		view.dispose();
+	}
+});
+
 test("session view renders the child transcript with a leader bar, follows live, never closes on its own", () => {
 	const dir = mkdtempSync(join(tmpdir(), "subagent-view-"));
 	dirs.push(dir);
@@ -289,7 +363,7 @@ test("session view renders the child transcript with a leader bar, follows live,
 					{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "echo ok" } },
 				],
 				stopReason: "toolUse",
-				timestamp: 2,
+				timestamp: Date.now() + 60_000,
 			}),
 			entry("3", {
 				role: "toolResult",
@@ -338,7 +412,7 @@ test("session view renders the child transcript with a leader bar, follows live,
 	expect(screen()).toContain("echo ok");
 	expect(screen()).toContain("prov ▪ mod-1");
 	expect(screen()).toContain("↑1.2k");
-	expect(screen()).toMatch(/\[░+\] 2\.0% ▪ 2\.0k\/100k/);
+	expect(screen()).toMatch(/\[░+\] 2\.3% ▪ 2\.3k\/100k/);
 	expect(screen()).toContain("alpha is working…");
 
 	// ctrl+t is the leader's thinking toggle and must reach this view too.

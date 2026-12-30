@@ -4,6 +4,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
 	AssistantMessageComponent,
 	CustomEditor,
+	calculateContextTokens,
 	createBashToolDefinition,
 	createEditToolDefinition,
 	createFindToolDefinition,
@@ -34,8 +35,12 @@ import {
 } from "@earendil-works/pi-tui";
 import type { PeekTask } from "./peek.ts";
 import type { TaskRef } from "./types.ts";
+import { currentBranch } from "./worktree.ts";
 
 const POLL_MS = 700;
+const BRANCH_TTL_MS = 3000;
+/** The newest replies that the speed is taken from, as pi-core-tps-stats counts. */
+export const MAX_SAMPLES = 200;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const BUILTIN_TOOLS: Record<string, (cwd: string) => any> = {
 	bash: createBashToolDefinition,
@@ -78,6 +83,22 @@ function tokens(n: number): string {
 	return `${(n / 1_000_000).toFixed(1)}M`;
 }
 
+const cacheColor = (pct: number): ThemeColor => (pct < 30 ? "error" : pct < 70 ? "warning" : "success");
+const speedColor = (rate: number): ThemeColor =>
+	rate <= 40 ? "error" : rate <= 80 ? "warning" : rate < 100 ? "text" : "success";
+
+function median(values: number[]): number {
+	const sorted = [...values].sort((a, b) => a - b);
+	const mid = sorted.length >> 1;
+	return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+function lasted(ms: number): string {
+	if (ms < 10_000) return `${(ms / 1000).toFixed(1).replace(".", ",")}s`;
+	const s = Math.round(ms / 1000);
+	return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+}
+
 export interface ChildStats {
 	cwd: string;
 	provider?: string;
@@ -85,8 +106,12 @@ export interface ChildStats {
 	input: number;
 	output: number;
 	cost: number;
-	/** Prompt size of the latest response: what the child's context holds now. */
+	/** What the child's context holds now; 0 when unknown, as right after a compaction. */
 	context: number;
+	/** Percent of the latest prompt that was read from cache. */
+	cacheHit?: number;
+	/** Tokens per second of each reply since the model or its thinking level last changed. */
+	rates: number[];
 }
 
 interface TranscriptRenderer {
@@ -119,7 +144,7 @@ function transcript(
 	codemode?: SessionViewOptions["codemode"],
 ) {
 	const root = new Container();
-	const stats: ChildStats = { cwd: process.cwd(), input: 0, output: 0, cost: 0, context: 0 };
+	const stats: ChildStats = { cwd: process.cwd(), input: 0, output: 0, cost: 0, context: 0, rates: [] };
 	const pending = new Map<string, ToolExecutionComponent>();
 	const cancelled = live?.cancelled ?? new Map<string, number | undefined>();
 	const mounted = renderer?.mount(root, tui, theme, live?.starts, cancelled);
@@ -166,6 +191,8 @@ function transcript(
 		root.children.length = savedRows;
 		for (; cursor < entries.length; cursor++) {
 			const entry = entries[cursor];
+			if (entry.type === "model_change" || entry.type === "thinking_level_change") stats.rates = [];
+			if (entry.type === "compaction") stats.context = 0;
 			if (entry.type !== "message") continue;
 			const message = entry.message;
 			if (message.role === "user") {
@@ -179,7 +206,12 @@ function transcript(
 					stats.input += usage.input ?? 0;
 					stats.output += usage.output ?? 0;
 					stats.cost += usage.cost?.total ?? 0;
-					stats.context = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+					const prompt = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+					stats.cacheHit = prompt > 0 ? ((usage.cacheRead ?? 0) / prompt) * 100 : undefined;
+					stats.context = calculateContextTokens(usage) || stats.context;
+					const took = Date.parse(entry.timestamp) - message.timestamp;
+					if (usage.output > 0 && took > 0)
+						stats.rates = [...stats.rates, (usage.output * 1000) / took].slice(-MAX_SAMPLES);
 				}
 				stats.provider = message.provider ?? stats.provider;
 				stats.model = message.model ?? stats.model;
@@ -223,6 +255,8 @@ export interface SessionViewOptions {
 	leaderBusy: () => boolean;
 	hideThinking: boolean;
 	contextWindow: (provider: string | undefined, model: string | undefined) => number | undefined;
+	/** Whether a signed-in account pays for the model instead of a key. */
+	subscription?: (provider: string | undefined, model: string | undefined) => boolean;
 	/** Deliver a typed message to the task; returns a short outcome for the footer. */
 	send: (task: PeekTask, message: string) => string;
 	close: () => void;
@@ -328,6 +362,14 @@ export function createSessionView(opts: SessionViewOptions) {
 		fromBottom = Math.max(0, fromBottom + rows);
 	};
 
+	let branchSeen: { cwd: string; at: number; name: string | undefined } | undefined;
+	const branchOf = (cwd: string) => {
+		if (branchSeen?.cwd !== cwd || Date.now() - branchSeen.at > BRANCH_TTL_MS) {
+			branchSeen = { cwd, at: Date.now(), name: currentBranch(cwd) };
+		}
+		return branchSeen.name;
+	};
+
 	const footer = (task: PeekTask | undefined, stats: ChildStats | undefined, width: number): string[] => {
 		const dim = (s: string) => theme.fg("dim", s);
 		const home = homedir();
@@ -339,15 +381,32 @@ export function createSessionView(opts: SessionViewOptions) {
 		]
 			.filter(Boolean)
 			.join(dim(" ▪ "));
-		const left1 = truncateToWidth(theme.fg("accent", cwd), Math.max(0, width - visibleWidth(model) - 1), "…");
+		// The worktree of a finished task is gone; its branch is not.
+		const branch = (stats && branchOf(stats.cwd)) ?? task?.branch;
+		const place = theme.fg("accent", cwd) + (branch ? ` ${dim("branch")} ${theme.fg("success", branch)}` : "");
+		const left1 = truncateToWidth(place, Math.max(0, width - visibleWidth(model) - 1), "…");
 		const gap1 = Math.max(1, width - visibleWidth(left1) - visibleWidth(model));
 		const parts = stats
 			? [
 					`${dim("in")} ${theme.fg("accent", `↑${tokens(stats.input)}`)}`,
 					`${dim("out")} ${theme.fg("success", `↓${tokens(stats.output)}`)}`,
-					...(stats.cost > 0 ? [`${dim("cost")} ${theme.fg("warning", `$${stats.cost.toFixed(3)}`)}`] : []),
+					...(stats.cacheHit === undefined
+						? []
+						: [`${dim("cache hit")} ${theme.fg(cacheColor(stats.cacheHit), `${stats.cacheHit.toFixed(1)}%`)}`]),
+					...(stats.cost > 0
+						? [
+								`${dim("cost")} ${theme.fg("warning", `$${stats.cost.toFixed(3)}${opts.subscription?.(stats.provider, stats.model) ? " (sub)" : ""}`)}`,
+							]
+						: []),
 				]
 			: [];
+		const usageParts = stats?.rates.length ? parts.length : 0;
+		if (stats?.rates.length) {
+			const rate = median(stats.rates);
+			parts.push(`${dim("eff")} ${theme.fg(speedColor(rate), String(Math.round(rate)))} ${dim("t/s")}`);
+			const waits = task?.firstTokens?.waits;
+			if (waits?.length) parts.push(`${theme.fg("warning", lasted(median(waits)))} ${dim("ttft")}`);
+		}
 		const window = opts.contextWindow(stats?.provider, stats?.model);
 		let ctx = "";
 		if (stats && window && stats.context > 0) {
@@ -359,7 +418,12 @@ export function createSessionView(opts: SessionViewOptions) {
 			const bar = `${dim("[")}${theme.fg(stressColor(pct), "█".repeat(filled))}${dim("░".repeat(barWidth - filled))}${dim("]")}`;
 			ctx = `${bar} ${pctText} ${dim("▪")} ${sizes}`;
 		}
-		const left2 = parts.join(dim(" | "));
+		// Where it is narrow the usage goes first, as in the leader's footer.
+		for (let i = 0; i < usageParts; i++) {
+			if (visibleWidth(parts.join(" | ")) + visibleWidth(ctx) < width) break;
+			parts.shift();
+		}
+		const left2 = truncateToWidth(parts.join(dim(" | ")), Math.max(0, width - visibleWidth(ctx) - 1), "…");
 		const gap2 = Math.max(1, width - visibleWidth(left2) - visibleWidth(ctx));
 		return [
 			truncateToWidth(`${left1}${" ".repeat(gap1)}${model}`, width, "…"),

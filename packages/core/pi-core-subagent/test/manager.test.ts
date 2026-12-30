@@ -14,6 +14,25 @@ function makeManager(): SubagentManager {
 	return new SubagentManager(stubPi);
 }
 
+test("a child's turns tell how long each waited for its first token", () => {
+	const m = makeManager();
+	const { run } = m.createRun({ agent: "a", task: "t" }, stubCtx);
+	const task = run.tasks[0]!;
+	const heard = (event: object) => Reflect.get(m, "onChildEvent").call(m, event, run, task, stubCtx, undefined, {});
+	const update = (type: string) =>
+		heard({ type: "message_update", message: { role: "assistant", content: [] }, assistantMessageEvent: { type } });
+	heard({ type: "turn_start" });
+	m.firstTokens.get(task)!.turnStart -= 5000;
+	update("start");
+	expect(m.firstTokens.get(task)!.waits).toEqual([]);
+	update("thinking_start");
+	update("text_delta");
+	heard({ type: "turn_start" });
+	const { waits } = m.firstTokens.get(task)!;
+	expect(waits).toHaveLength(1);
+	expect(waits[0]).toBeGreaterThanOrEqual(5000);
+});
+
 describe("createRun", () => {
 	test("tasks[] wins over leftover top-level agent/task (models forget to drop them)", () => {
 		const m = makeManager();

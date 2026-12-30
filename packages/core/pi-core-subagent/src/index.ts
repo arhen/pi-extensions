@@ -77,6 +77,8 @@ export default function (pi: ExtensionAPI) {
 				running: !TERMINAL.includes(task.status),
 				sessionFile: task.sessionFile,
 				transcript: manager.transcripts.get(task),
+				firstTokens: manager.firstTokens.get(task),
+				branch: task.branch,
 				line: taskLine(task),
 				thinking: task.thinking,
 				startedAt: task.startedAt,
@@ -106,6 +108,10 @@ export default function (pi: ExtensionAPI) {
 					getTasks,
 					contextWindow: (provider, model) =>
 						provider && model ? ctx.modelRegistry.find(provider, model)?.contextWindow : undefined,
+					subscription: (provider, model) => {
+						const found = provider && model ? ctx.modelRegistry.find(provider, model) : undefined;
+						return !!found && ctx.modelRegistry.isUsingOAuth(found);
+					},
 					startTask,
 					leaderBusy: () => !ctx.isIdle(),
 					hideThinking: pi.getSettings().hideThinkingBlock === true,
