@@ -77,6 +77,19 @@ describe("resolveAgentFile (description matching)", () => {
 		expect(resolveAgentFile("auditor", "count lines of code in src", root, join(home, ".pi/agent"))).toBeUndefined();
 	});
 
+	test("frontmatter thinking parsed, an unknown level ignored", () => {
+		const level = (line: string) => {
+			write(".claude/agents/level.md", `---\ndescription: paints garden fences green\n${line}---\nPaint.`);
+			clearAgentFileCache();
+			return resolveAgentFile("x", "paint the garden fence green", root, join(home, ".pi/agent"))?.thinking;
+		};
+		expect(level("thinking: low\n")).toBe("low");
+		expect(level("thinking: off\n")).toBe("off");
+		expect(level('thinking: " HIGH "\n')).toBe("high");
+		expect(level("thinking: turbo\n")).toBeUndefined();
+		expect(level("")).toBeUndefined();
+	});
+
 	test("frontmatter tools parsed", () => {
 		write(".claude/agents/reader.md", "---\ndescription: reads files and greps for symbols\n---\nRead.");
 		const hit = resolveAgentFile("x", "grep for the symbol in the file", root, join(home, ".pi/agent"));

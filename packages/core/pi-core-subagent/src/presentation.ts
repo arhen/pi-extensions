@@ -46,7 +46,7 @@ Object arguments, exactly as validated when issued by the model:
 - \`subagent_cancel({ runId })\` aborts the run and kills its children.
 
 ## Agents
-- Define each agent inline: invented name, focused system prompt. Agent files (\`.agents/agents\`, \`.claude/agents\`, \`.pi/agents\`; project dirs, then home) are matched by \`description\` against the goal, never by name. A match is authoritative: its body is the system prompt, its \`model\` frontmatter wins over the inline value, and its \`tools\` apply — only the per-call \`tools\` and \`write\` override them.
+- Define each agent inline: invented name, focused system prompt. Agent files (\`.agents/agents\`, \`.claude/agents\`, \`.pi/agents\`; project dirs, then home) are matched by \`description\` against the goal, never by name. A match is authoritative: its body is the system prompt, its \`model\` and \`thinking\` frontmatter win over the inline values, and its \`tools\` apply — only the per-call \`tools\` and \`write\` override them.
 - Agents are read-only by default; \`write: true\` gives an isolated git worktree branch. Review the diff and merge with \`git merge --no-ff <branch>\`.
 - \`model\` is optional: omit it to inherit the session model, or name one from \`subagent_models\` to pin the run.
 

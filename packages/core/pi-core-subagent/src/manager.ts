@@ -20,7 +20,7 @@ import { LeaderDelivery } from "./delivery.ts";
 import { activitySnippet, describeCall, getFirstText, truncateText } from "./format.ts";
 import { applyUpstream, resolveNeeds, runWaveScheduler } from "./graph.ts";
 import { createMailbox, type Mailbox } from "./mailbox.ts";
-import { chooseModel, resolveChildModel } from "./models.ts";
+import { chooseModel, chooseThinking, resolveChildModel } from "./models.ts";
 import { textFingerprint } from "./notification-state.ts";
 import {
 	aggregateUsage,
@@ -525,7 +525,7 @@ export class SubagentManager {
 		const file = resolveAgentFile(input.agent, routingTask, task.cwd, getAgentDir());
 		if (file?.path) task.agentFile = file.path;
 		const prompt = file?.body ?? input.prompt?.trim();
-		const thinking = input.thinking;
+		let thinking = chooseThinking(file, input);
 
 		const allowedTools = input.write ? WRITE_TOOLS : READONLY_TOOLS;
 		const fileTools = file?.tools?.filter((t) => allowedTools.includes(t));
@@ -540,12 +540,14 @@ export class SubagentManager {
 		let model: Model<Api> | undefined;
 		try {
 			model = resolveChildModel(ctx, chooseModel(file, input.model).requested);
+			if (file?.thinking) thinking = clampResumeThinking(model, file.thinking);
 			validateThinking(model, thinking);
 
 			const checked = await ensureUsableModel(ctx, model, signal, thinking);
 			model = checked.model;
 			if (checked.note) {
 				task.modelNote = checked.note;
+				if (file?.thinking) thinking = clampResumeThinking(model, file.thinking);
 				validateThinking(model, thinking);
 			}
 
@@ -906,6 +908,7 @@ export class SubagentManager {
 		const inputs: TaskInput[] = hasSingle
 			? [
 					{
+						...params,
 						agent: params.agent as string,
 						task: params.task as string,
 						prompt: params.prompt,
@@ -944,13 +947,17 @@ export class SubagentManager {
 
 		this.cleared = false;
 
+		const levels: (ThinkingLevel | undefined)[] = [];
 		for (let i = 0; i < inputs.length; i++) {
 			const input = inputs[i] as TaskInput;
 			const cwd = input.cwd ?? ctx.cwd;
 			const file = resolveAgentFile(input.agent, input.task, cwd, getAgentDir());
 			const choice = chooseModel(file, input.model);
 			try {
-				validateThinking(resolveChildModel(ctx, choice.requested), input.thinking);
+				const model = resolveChildModel(ctx, choice.requested);
+				const level = file?.thinking ? clampResumeThinking(model, file.thinking) : chooseThinking(file, input);
+				validateThinking(model, level);
+				levels.push(level);
 			} catch (err) {
 				const where = choice.sourceFile
 					? ` (from agent file ${choice.sourceFile}, which overrides the requested model${input.model ? ` "${input.model}"` : ""})`
@@ -977,7 +984,7 @@ export class SubagentManager {
 				status: "queued" as TaskStatus,
 				needs: edges[index],
 				model: input.model,
-				thinking: input.thinking,
+				thinking: levels[index],
 				tools: input.tools ?? (input.write ? WRITE_TOOLS : READONLY_TOOLS),
 				toolCalls: 0,
 				usage: emptyUsage(),
@@ -1185,7 +1192,7 @@ export class SubagentManager {
 		try {
 			resumeModel = resolveChildModel(ctx, chooseModel(file, opts.model ?? task.model).requested);
 		} catch {}
-		const requestedThinking = (opts.thinking ?? task.thinking) as ThinkingLevel | undefined;
+		const requestedThinking = chooseThinking(file, opts) ?? (task.thinking as ThinkingLevel | undefined);
 		const thinking = clampResumeThinking(resumeModel, requestedThinking);
 		const thinkingNote =
 			requestedThinking && thinking !== requestedThinking

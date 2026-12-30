@@ -1,3 +1,4 @@
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { type Api, getSupportedThinkingLevels, type Model, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { applyPreferences, loadPreferences, type ModelPreferences } from "./modelconfig.ts";
@@ -51,6 +52,28 @@ export function chooseModel(
 ): ModelChoice {
 	const fromFile = file?.model?.trim();
 	return fromFile ? { requested: fromFile, sourceFile: file?.path } : { requested: inline };
+}
+
+/**
+ * Where pi-add-mode leaves the level the leader itself asked for, before it puts the mode's in `thinking`.
+ * A symbol, so that it is copied with the task but never written to a session.
+ */
+const LEADER_THINKING = Symbol.for("@arhen/pi-add-mode.leaderThinking");
+
+function leaderThinking(input: { thinking?: string }): string | undefined {
+	if (!(LEADER_THINKING in input)) return input.thinking;
+	return (input as { [LEADER_THINKING]?: string })[LEADER_THINKING] || undefined;
+}
+
+/**
+ * Single owner of the effort-precedence rule: a matched agent file's `thinking` wins, else what the leader asked
+ * for. A mode's level belongs to the mode's model, so it applies only to tasks no file takes over.
+ */
+export function chooseThinking(
+	file: { thinking?: ThinkingLevel } | undefined,
+	input: { thinking?: string },
+): ThinkingLevel | undefined {
+	return (file ? (file.thinking ?? leaderThinking(input)) : input.thinking) as ThinkingLevel | undefined;
 }
 
 /**

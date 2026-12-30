@@ -334,6 +334,45 @@ describe("resumeTask", () => {
 		await new Promise((r) => setTimeout(r, 300));
 		rmSync(dir, { recursive: true, force: true });
 	});
+	test("spawn and resume take the agent file's thinking, else the leader's, never a mode's", async () => {
+		const model = { provider: "p", id: "m", name: "M", reasoning: true, contextWindow: 1000 };
+		const by = (leader: string | undefined) => ({
+			thinking: "high" as const,
+			[Symbol.for("@arhen/pi-add-mode.leaderThinking")]: leader,
+		});
+		for (const [line, spawned, resumed] of [
+			["thinking: low\n", "low", "low"],
+			["", "medium", "minimal"],
+		] as const) {
+			const dir = mkdtempSync(join(tmpdir(), "file-effort-"));
+			mkdirSync(join(dir, ".agents", "agents"), { recursive: true });
+			writeFileSync(
+				join(dir, ".agents", "agents", "reviewer.md"),
+				`---\ndescription: Reviews auth module changes\n${line}---\nYou review.\n`,
+			);
+			clearAgentFileCache();
+			const file = join(dir, "s.jsonl");
+			writeFileSync(file, "");
+			const ctx = {
+				cwd: dir,
+				hasUI: false,
+				model,
+				modelRegistry: { getAvailable: () => [model], find: () => model },
+			} as unknown as ExtensionContext;
+			const m = makeManager();
+			const { run } = m.createRun({ agent: "reviewer", task: "review the auth module", ...by("medium") }, ctx);
+			const task = run.tasks[0]!;
+			expect(task.thinking).toBe(spawned);
+			task.status = "failed";
+			task.sessionFile = file;
+			run.status = "failed";
+			const res = m.resumeTask(run.id, task.id, ctx, by("minimal"));
+			expect(res.ok && res.task.thinking).toBe(resumed);
+			await new Promise((r) => setTimeout(r, 50));
+			clearAgentFileCache();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 	test("resume clamps thinking against the agent-file model, matching spawn precedence", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "resume-file-"));
 		const agents = join(dir, ".agents", "agents");

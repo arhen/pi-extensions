@@ -1,15 +1,18 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 
 export interface AgentFileInfo {
 	body: string;
 	model?: string;
+	thinking?: ThinkingLevel;
 	tools?: string[];
 	description?: string;
 	path?: string;
 }
 
+const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const AGENT_DIRS = [".agents/agents", ".claude/agents", ".pi/agents"] as const;
 const STOP = new Set([
 	"the",
@@ -108,6 +111,7 @@ function readAgentFile(dir: string): AgentFileInfo[] {
 		out.push({
 			body: trimmed,
 			model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
+			thinking: THINKING_LEVELS.find((level) => level === String(frontmatter.thinking).trim().toLowerCase()),
 			tools: tools?.length ? tools : undefined,
 			description: typeof frontmatter.description === "string" ? frontmatter.description : undefined,
 			path,

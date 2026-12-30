@@ -48,8 +48,15 @@ interface Harness {
 	run(leaderCall: (context: TranscriptContext) => ReturnType<typeof fauxAssistantMessage>): Promise<void>;
 }
 
-async function harness(leaderOverride: boolean, codemode: boolean): Promise<Harness> {
+async function harness(leaderOverride: boolean, codemode: boolean, file?: string): Promise<Harness> {
 	const dir = mkdtempSync(join(root, "cwd-"));
+	if (file !== undefined) {
+		mkdirSync(join(dir, ".claude/agents"), { recursive: true });
+		writeFileSync(
+			join(dir, ".claude/agents/painter.md"),
+			`---\ndescription: paints garden fences green\n${file}---\nYou paint.`,
+		);
+	}
 	mkdirSync(agentDir, { recursive: true });
 	writeFileSync(
 		join(agentDir, "modes.json"),
@@ -69,6 +76,7 @@ async function harness(leaderOverride: boolean, codemode: boolean): Promise<Harn
 		models: [
 			{ id: "leader", reasoning: true },
 			{ id: "worker", reasoning: true },
+			{ id: "filed", reasoning: true },
 		],
 	});
 	modelRuntime.registerNativeProvider(faux.provider);
@@ -124,6 +132,41 @@ async function harness(leaderOverride: boolean, codemode: boolean): Promise<Harn
 }
 
 const pinned = { agent: "worker", task: "do it", model: "faux/leader", thinking: "high" };
+
+const paint = { agent: "x", task: "paint the garden fence green", model: "faux/leader" };
+
+describe("an agent file takes the task over", () => {
+	for (const leaderOverride of [false, true]) {
+		for (const codemode of [false, true]) {
+			for (const [name, file, thinking, reasoning] of [
+				["the file's thinking wins", "model: faux/filed\nthinking: medium\n", "high", "medium"],
+				["without one the leader's counts, not the mode's", "model: faux/filed\n", "high", "high"],
+			] as const) {
+				test(`${name} (override ${leaderOverride}, codemode ${codemode})`, async () => {
+					const h = await harness(leaderOverride, codemode, file);
+					const args = { ...paint, thinking };
+					await h.run(() =>
+						fauxAssistantMessage([
+							codemode
+								? fauxToolCall("codemode", {
+										code: `return await tools.subagent({ tasks: [${JSON.stringify(args)}] });`,
+									})
+								: fauxToolCall("subagent", args),
+						]),
+					);
+					expect(h.childCalls[0]).toEqual({ model: "faux/filed", reasoning });
+				}, 60_000);
+			}
+		}
+	}
+
+	test("neither names one: the mode's level is not used", async () => {
+		const h = await harness(false, false, "model: faux/filed\n");
+		await h.run(() => fauxAssistantMessage([fauxToolCall("subagent", paint)]));
+		expect(h.childCalls[0]?.model).toBe("faux/filed");
+		expect(h.childCalls[0]?.reasoning).not.toBe("low");
+	}, 60_000);
+});
 
 describe("mode subagent model with a real Pi session", () => {
 	test("leader override off: a direct subagent call runs on the mode's model and effort", async () => {

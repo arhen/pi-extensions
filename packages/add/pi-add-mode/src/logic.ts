@@ -140,6 +140,19 @@ export function applySubagentModel(input: Record<string, unknown>, model: string
 	return patchSubagentTasks(input, (task) => setField(task, "model", model, force));
 }
 
+/** Read by pi-core-subagent, which gives a task that an agent file takes over the leader's level, not the mode's. */
+const LEADER_THINKING = Symbol.for("@arhen/pi-add-mode.leaderThinking");
+
+function markLeaderThinking(task: Record<string | symbol, unknown>): boolean {
+	task[LEADER_THINKING] = typeof task.thinking === "string" ? task.thinking.trim() : undefined;
+	return false;
+}
+
+/** Leaves the leader's own thinking level on every task before the mode's replaces it. */
+export function keepLeaderThinking(input: Record<string, unknown>): void {
+	patchSubagentTasks(input, markLeaderThinking);
+}
+
 /** Same as {@link applySubagentModel}, for the thinking level. */
 export function applySubagentThinking(input: Record<string, unknown>, thinking: ModeThinking, force = false): boolean {
 	return patchSubagentTasks(input, (task) => setField(task, "thinking", thinking, force));
@@ -176,6 +189,7 @@ export function applyResumeOverrides(
 	thinking: ModeThinking | undefined,
 ): boolean {
 	let changed = false;
+	markLeaderThinking(input);
 	if (model && setField(input, "model", model, true)) changed = true;
 	if (thinking && setField(input, "thinking", thinking, true)) changed = true;
 	return changed;

@@ -190,7 +190,9 @@ describe("advisor mode fields", () => {
 			tasks: [{ agent: "a", task: "t", model: "p/leader", thinking: "high" }],
 		};
 		engine.onToolCall({ toolName: "subagent", input } as never, ctx);
-		expect(input.tasks).toEqual([{ agent: "a", task: "t", model: "p/other", thinking: "xhigh" }]);
+		expect(JSON.parse(JSON.stringify(input.tasks))).toEqual([
+			{ agent: "a", task: "t", model: "p/other", thinking: "xhigh" },
+		]);
 	});
 
 	test("leader-pinned subagent pairs clamp too when the mode allows overrides", async () => {
@@ -207,7 +209,9 @@ describe("advisor mode fields", () => {
 			tasks: [{ agent: "a", task: "t", model: "p/other", thinking: "max" }],
 		};
 		engine.onToolCall({ toolName: "subagent", input } as never, ctx);
-		expect(input.tasks).toEqual([{ agent: "a", task: "t", model: "p/other", thinking: "xhigh" }]);
+		expect(JSON.parse(JSON.stringify(input.tasks))).toEqual([
+			{ agent: "a", task: "t", model: "p/other", thinking: "xhigh" },
+		]);
 	});
 
 	test("fallback cancels a spawned advisor run that will not be used", async () => {

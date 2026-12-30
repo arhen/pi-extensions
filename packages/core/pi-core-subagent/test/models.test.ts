@@ -6,6 +6,7 @@ import extension from "../src/index.ts";
 import type { ModelPreferences } from "../src/modelconfig.ts";
 import {
 	chooseModel,
+	chooseThinking,
 	listSelectableModels,
 	normalizeCost,
 	resolveChildModel,
@@ -86,6 +87,25 @@ describe("normalizeCost", () => {
 			cacheRead: 0.3,
 			cacheWrite: 3.75,
 		});
+	});
+});
+
+describe("chooseThinking", () => {
+	const marked = (leader: string | undefined, thinking = "high") => ({
+		thinking,
+		[Symbol.for("@arhen/pi-add-mode.leaderThinking")]: leader,
+	});
+
+	test("no file: the call's level, which a mode may have set", () => {
+		expect(chooseThinking(undefined, { thinking: "high" })).toBe("high");
+		expect(chooseThinking(undefined, marked("low"))).toBe("high");
+	});
+
+	test("a file's level wins; without one the leader's counts, never the mode's", () => {
+		expect(chooseThinking({ thinking: "low" }, marked("max"))).toBe("low");
+		expect(chooseThinking({}, marked("max"))).toBe("max");
+		expect(chooseThinking({}, marked(undefined))).toBeUndefined();
+		expect(chooseThinking({}, { thinking: "medium" })).toBe("medium");
 	});
 });
 

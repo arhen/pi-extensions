@@ -15,6 +15,7 @@ import {
 	clampSubagentThinking,
 	formatStandby,
 	formatWorkingMessage,
+	keepLeaderThinking,
 	resolveToolNames,
 } from "./logic.ts";
 import type { ModeStore } from "./store.ts";
@@ -34,6 +35,9 @@ interface Snapshot {
 	thinking: ThinkingLevel;
 	tools: string[];
 }
+
+const AGENT_FILES =
+	"The exception is a task that an agent file takes over: the file's `model` and `thinking` win, and when it names no `thinking`, the level you pass is used and not the mode's. Where an agent file may match, pass the `thinking` that fits the task.";
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -299,8 +303,8 @@ export class ModeEngine {
 		if (enforced.length > 0) {
 			sections.push(
 				mode.leaderOverride
-					? `Subagent tasks default to ${enforced.join(" with ")} unless you pass your own model or thinking level. Treat them as preferred: override only on purpose.`
-					: `Subagent tasks always run on ${enforced.join(" with ")}, set by the user for this mode. Do not pass \`model\` or \`thinking\` to subagent or resume_subagent: any value you pass is replaced.`,
+					? `Subagent tasks default to ${enforced.join(" with ")} unless you pass your own model or thinking level. Treat them as preferred: override only on purpose. ${AGENT_FILES}`
+					: `Subagent tasks always run on ${enforced.join(" with ")}, set by the user for this mode. A \`model\` or \`thinking\` you pass to subagent or resume_subagent is replaced, so do not pass \`model\`. ${AGENT_FILES}`,
 			);
 		}
 		if (sections.length === 0) return;
@@ -476,7 +480,7 @@ ${text}
 
 	/**
 	 * Fires for direct calls and for calls made from codemode (`tools.subagent(...)`), which Pi runs
-	 * through the same hook. A matched agent file's frontmatter `model` still wins inside the subagent.
+	 * through the same hook. A matched agent file still wins inside the subagent: its `model`, and its `thinking` or else the leader's.
 	 */
 	onToolCall(event: ToolCallEvent, ctx?: ExtensionContext): void {
 		const mode = this.current;
@@ -487,6 +491,7 @@ ${text}
 		const input = event.input as Record<string, unknown>;
 		const force = !mode.leaderOverride;
 		if (event.toolName === "subagent") {
+			keepLeaderThinking(input);
 			if (mode.subagentModel) applySubagentModel(input, mode.subagentModel, force);
 			if (mode.subagentThinking) applySubagentThinking(input, mode.subagentThinking, force);
 			clampSubagentThinking(input, (ref) => this.resolveModelRef(ref, ctx));

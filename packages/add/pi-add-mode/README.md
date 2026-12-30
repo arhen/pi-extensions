@@ -96,13 +96,14 @@ or repo agent-file takeovers fall back to the one-shot call and say so up front.
 
 - **`false` (default)** — the mode wins. Every `subagent` task and every `resume_subagent` runs on `subagentModel` /
   `subagentThinking`; any `model` or `thinking` the leader passes is replaced. This also covers calls the leader
-  makes from codemode (`tools.subagent(...)`). The system prompt tells the leader not to pass them.
+  makes from codemode (`tools.subagent(...)`). The system prompt says so to the leader.
 - **`true`** — the mode only fills tasks that name none; an explicit `model` or `thinking` from the leader wins, so
   it can put one risky task on a stronger model.
 
 The editor asks for it right after the subagent effort, and lists it as **Leader override**. A model pinned in an
 agent file (`.pi/agents/*.md` frontmatter) still wins either way, because the subagent tool resolves that before
-the call's own model.
+the call's own model. For such a task the file's `thinking` wins too; if it names none, the leader's `thinking` is used
+and not the mode's `subagentThinking`. That needs a `pi-core-subagent` newer than 1.5.5.
 
 ## Storage
 
